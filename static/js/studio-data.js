@@ -323,12 +323,12 @@
                     sum.invalid += d.invalid || 0;
                     sum.imported += d.imported || 0;
                     sum.skipped += d.skipped || 0;
-                    lines.push('· ' + r.label + '：' + (dryRun
+                    lines.push('· ' + esc(r.label) + '：' + (dryRun
                         ? ('将写入 ' + d.will_import + ' 条，跳过重复 ' + d.duplicates + ' 条')
                         : ('写入 ' + d.imported + ' 条，跳过 ' + d.skipped + ' 条')));
                 } catch (e) {
                     failed += 1;
-                    lines.push('· ' + r.label + '：<b>失败</b> — ' + esc(e.message));
+                    lines.push('· ' + esc(r.label) + '：<b>失败</b> — ' + esc(e.message));
                 }
             }
 

@@ -5,7 +5,8 @@
 // 为什么单独放一个文件：聊天页、统一管理页（studio.html）、
 // 登录页都要显示版本号，而它们加载的脚本并不完全一样。
 // 这一行是唯一需要手改的地方，其他地方都读 window.APP_VERSION。
-// 发布时同步：package.json / CHANGELOG.md / static/CHANGELOG.md
+// 发布时同步：package.json / package-lock.json / 本文件 / features.js+studio.js 兜底值 /
+// update_log/<大版本>.X/<小版本>.md 与 static/update_log/ 下同结构副本（补丁追加到所属小版本文件）
 // （features.js 里保留了兜底值，老页面漏引本文件也不会显示 undefined）
 // ============================================================
-window.APP_VERSION = '1.0.0';
+window.APP_VERSION = '1.1.1';

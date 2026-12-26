@@ -39,6 +39,12 @@ export async function onRequestPut({ request, env, data }) {
     if (!name || name.length > LIMITS.display_name) {
       return json({ error: '用户名不合法' }, 400);
     }
+    // 安全修复（P1-1）：禁止改名成环境变量管理员名（忽略大小写）。
+    // 否则普通用户抢注该名字后，下次 ADMIN_USERNAME 登录时其账号会被认领并提权为 admin。
+    const adminName = (env && env.ADMIN_USERNAME) ? String(env.ADMIN_USERNAME).trim() : '';
+    if (adminName && name.toLowerCase() === adminName.toLowerCase()) {
+      return json({ error: '该用户名不可用' }, 400);
+    }
     const dup = await env.DB.prepare(
       'SELECT id FROM users WHERE username = ? AND id != ?'
     ).bind(name, userId).first();

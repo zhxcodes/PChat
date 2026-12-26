@@ -6,6 +6,13 @@
    因此在这里看到的颜色、字号、疏密就是聊天页的实际效果。
    ============================================================ */
 
+/* 1.1.0：浅色主题下把 studio 的次要文字整体加深。
+   全局 --text-secondary(#8b8b8b) 在白/浅灰底上约 3.1:1，低于 WCAG AA 4.5:1；
+   这里只在 studio 作用域覆盖（#5f5f5f → ≈6.3:1），不动聊天页与后台的既有配色。 */
+:root:not([data-theme="dark"]) .studio-body {
+  --text-secondary: #5f5f5f;
+}
+
 .studio-body {
   margin: 0;
   min-height: 100vh;
@@ -100,7 +107,11 @@
 }
 .studio-nav a {
   font-size: 0.84rem;
-  color: var(--text-secondary);
+  /* 1.1.0 对比度：--text-secondary(#8b8b8b) 在浅色 --sidebar-bg(#fafafa) 上只有约 3.1:1。
+     改用主文字色 + 0.72 透明度（合成后约 #5a5a5a，对比度 ≈6:1），深色主题同样达标，
+     且不用为两套主题各写一份颜色。 */
+  color: var(--text-primary);
+  opacity: 0.72;
   text-decoration: none;
   padding: 8px 10px;
   border-radius: 8px;
@@ -109,11 +120,13 @@
 .studio-nav a:hover {
   background: var(--hover-bg);
   color: var(--text-primary);
+  opacity: 0.92;
 }
 .studio-nav a.active {
   background: var(--enh-accent-soft);
   color: var(--text-primary);
   font-weight: 600;
+  opacity: 1;
 }
 .studio-main {
   display: flex;

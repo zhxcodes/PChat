@@ -24,12 +24,14 @@
             }, 5000);
         })();
     </script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- P2-5：图标样式本地自托管（见 static/vendor/font-awesome），不再请求 cdnjs -->
+    <link rel="stylesheet" href="/vendor/font-awesome/css/all.min.css">
     <link rel="stylesheet" href="/css/theme.css">
     <link rel="stylesheet" href="/css/base.css">
     <link rel="stylesheet" href="/css/components.css">
     <link rel="stylesheet" href="AGM.css">
     <link rel="stylesheet" href="roles.css">
+    <script src="/js/vitals.js" defer></script>
 </head>
 <body>
 
@@ -43,7 +45,7 @@
     <!-- ===== 顶部导航 ===== -->
     <header class="admin-header">
         <div class="header-left">
-            <button id="backBtn" class="btn-icon" title="返回聊天">
+            <button id="backBtn" class="btn-icon" title="返回聊天" aria-label="返回聊天">
                 <i class="fas fa-arrow-left"></i>
             </button>
             <h1><i class="fas fa-robot"></i> 角色管理</h1>
@@ -51,7 +53,7 @@
         <div class="header-right">
             <span id="adminUser" class="user-badge"></span>
             <a href="stats.html" class="btn-icon" title="数据统计"><i class="fas fa-chart-line"></i></a>
-            <button id="refreshBtn" class="btn-icon" title="刷新">
+            <button id="refreshBtn" class="btn-icon" title="刷新" aria-label="刷新">
                 <i class="fas fa-sync-alt"></i>
             </button>
         </div>
@@ -79,7 +81,7 @@
             <i class="fas fa-search search-icon"></i>
             <input type="text" id="searchInput" placeholder="搜索联系人名称...">
         </div>
-        <button id="clearSearchBtn" class="btn-icon" title="清除搜索">
+        <button id="clearSearchBtn" class="btn-icon" title="清除搜索" aria-label="清除搜索">
             <i class="fas fa-times"></i>
         </button>
         <button id="createContactBtn" class="btn-accent" title="新建联系人">
@@ -149,7 +151,7 @@
                     <div class="form-group">
                         <label class="param-label">温度 (Temperature)
                             <span class="param-controls">
-                                <button type="button" class="param-info-btn" data-param="temperature" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="temperature" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <div class="range-wrapper">
@@ -161,7 +163,7 @@
                     <div class="form-group">
                         <label class="param-label">Top P
                             <span class="param-controls">
-                                <button type="button" class="param-info-btn" data-param="top_p" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="top_p" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <div class="range-wrapper">
@@ -176,7 +178,7 @@
                     <div class="form-group">
                         <label class="param-label">最大令牌数 (Max Tokens)
                             <span class="param-controls">
-                                <button type="button" class="param-info-btn" data-param="max_tokens" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="max_tokens" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <div class="range-wrapper">
@@ -188,7 +190,7 @@
                     <div class="form-group">
                         <label class="param-label">频率惩罚 (Frequency Penalty)
                             <span class="param-controls">
-                                <button type="button" class="param-info-btn" data-param="frequency_penalty" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="frequency_penalty" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <div class="range-wrapper">
@@ -203,7 +205,7 @@
                     <div class="form-group">
                         <label class="param-label">存在惩罚 (Presence Penalty)
                             <span class="param-controls">
-                                <button type="button" class="param-info-btn" data-param="presence_penalty" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="presence_penalty" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <div class="range-wrapper">
@@ -215,7 +217,7 @@
                     <div class="form-group">
                         <label class="param-label">记忆窗口 (Memory Window)
                             <span class="param-controls">
-                                <button type="button" class="param-info-btn" data-param="memory_window" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="memory_window" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <div class="range-wrapper">
@@ -230,7 +232,7 @@
                     <div class="form-group">
                         <label class="param-label">上下文长度 (Context Window)
                             <span class="param-controls">
-                                <button type="button" class="param-info-btn" data-param="context_window" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="context_window" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <div class="range-wrapper">
@@ -367,12 +369,13 @@
     </div>
 
     <!-- ===== Toast 消息 ===== -->
-    <div id="toast" class="toast hidden"></div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script src="/js/theme.js"></script>
-    <script src="../js/storage.js"></script>
-    <script src="/js/param-info.js"></script>
-    <script src="/js/export.js"></script>
-    <script src="roles.js"></script>
+    <!-- P2-5：底部脚本统一 defer，不阻塞首帧（顺序保持不变） -->
+    <script src="/js/theme.js" defer></script>
+    <script src="../js/storage.js" defer></script>
+    <script src="/js/param-info.js" defer></script>
+    <script src="/js/export.js" defer></script>
+    <script src="roles.js" defer></script>
 </body>
 </html>

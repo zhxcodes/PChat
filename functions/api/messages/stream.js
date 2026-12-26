@@ -1,9 +1,16 @@
 // functions/api/messages/stream.js
-// GET /api/messages/stream?token=xxx&lastId=0
-// SSE 实时推送新消息（EventSource 无法带 Authorization 头，token 走查询参数）。
-// 每 2 秒轮询一次 D1，推送 id 大于 lastId 的新消息，最长保持 25 秒后断开（浏览器自动重连）。
+// GET /api/messages/stream?st=xxx&lastId=0
+// SSE 实时推送新消息。EventSource 无法带 Authorization 头，因此用
+// /api/auth/stream-token 签发的 60 秒单用途令牌（?st=）而不是长期会话 token（安全修复 P1-10）。
+// 每 3 秒（带抖动）轮询一次 D1，推送 id 大于 lastId 的新消息，最长保持 25 秒后断开（浏览器自动重连）。
+// 性能（P2-5）：间隔由 2 秒提高到 3 秒 + 抖动，单次连接 D1 读次数减少约 1/3。
 
 import { json, getUserId } from '../../_lib.js';
+
+// 轮询间隔：3 秒基线 + 0~1 秒抖动（避免多客户端同相位压 D1）
+function pollDelay() {
+  return 3000 + Math.floor(Math.random() * 1000);
+}
 
 export async function onRequestGet({ request, env, data }) {
   const userId = getUserId(data);
@@ -37,7 +44,7 @@ export async function onRequestGet({ request, env, data }) {
             if (msg.id > lastId) lastId = msg.id;
           }
 
-          await new Promise((r) => setTimeout(r, 2000));
+          await new Promise((r) => setTimeout(r, pollDelay()));
         }
         try { controller.close(); } catch (_) {}
       } catch (err) {

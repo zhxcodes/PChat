@@ -590,7 +590,7 @@ function renderUsers(d) {
                 action = `<button class="${cls}" data-user-id="${u.id}" data-status="${esc(u.status)}" data-username="${esc(u.username)}">${label}</button>`;
             }
             return `<tr>
-                <td class="mono">${u.id}</td>
+                <td class="mono">${esc(String(u.id))}</td>
                 <td>${esc(u.username)}</td>
                 <td>${roleBadge}</td>
                 <td><span class="status-pill ${statusClass}">${esc(statusText)}</span></td>

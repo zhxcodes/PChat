@@ -1861,52 +1861,43 @@
     }
 
     // ======================== 10. 与既有模块的挂接 ========================
+    // 安全修复（P2-11）：不再覆盖 window 上的同名全局函数（加载顺序一变行为就不可预测，
+    // 多个增强模块互相覆盖时也无从排查）。改为订阅 app.js 提供的显式钩子：
+    //   contacts:rendering / contacts:rendered / ai:reply-complete / message:context-menu
     function wrapExisting() {
-        // 10.1 联系人渲染：置顶排序 + 图钉按钮
-        if (hasGlobal('renderContacts') && !window.__enhRenderContactsWrapped) {
-            var origRenderContacts = window.renderContacts;
-            window.renderContacts = function () {
-                try { sortContactsByPins(); } catch (e) { console.debug('[enhance] 置顶排序失败:', e); }
-                var r = origRenderContacts.apply(this, arguments);
-                try { decoratePins(); } catch (e) { console.debug('[enhance] 图钉渲染失败:', e); }
-                return r;
-            };
-            window.__enhRenderContactsWrapped = true;
+        if (!window.PChat || !window.PChat.hooks) {
+            console.warn('[enhance] 未找到 PChat.hooks，跳过与主程序的挂接');
+            return;
         }
+        var hooks = window.PChat.hooks;
+
+        // 10.1 联系人渲染：渲染前按置顶排序，渲染后补图钉按钮
+        hooks.register('contacts:rendering', function () {
+            try { sortContactsByPins(); } catch (e) { console.debug('[enhance] 置顶排序失败:', e); }
+        });
+        hooks.register('contacts:rendered', function () {
+            try { decoratePins(); } catch (e) { console.debug('[enhance] 图钉渲染失败:', e); }
+        });
 
         // 10.2 AI 回复完成 → 自动朗读
-        if (hasGlobal('updateAIMessage') && !window.__enhUpdateAIMessageWrapped) {
-            var origUpdateAIMessage = window.updateAIMessage;
-            window.updateAIMessage = function (element, content, isComplete) {
-                var r = origUpdateAIMessage.apply(this, arguments);
-                try {
-                    if (isComplete && state.ttsAuto && content && String(content).charAt(0) !== '⚠') {
-                        speak(content);
-                    }
-                } catch (e) { console.debug('[enhance] 自动朗读失败:', e); }
-                return r;
-            };
-            window.__enhUpdateAIMessageWrapped = true;
-        }
+        hooks.register('ai:reply-complete', function (content) {
+            try {
+                if (state.ttsAuto && content && String(content).charAt(0) !== '⚠') speak(content);
+            } catch (e) { console.debug('[enhance] 自动朗读失败:', e); }
+        });
 
         // 10.3 消息右键菜单：加「朗读这条」
-        if (hasGlobal('buildMessageContextItems') && !window.__enhCtxWrapped) {
-            var origBuild = window.buildMessageContextItems;
-            window.buildMessageContextItems = function (msgEl) {
-                var items = origBuild.apply(this, arguments) || [];
-                try {
-                    if (msgEl && !msgEl.classList.contains('director') && !msgEl.classList.contains('sent')) {
-                        items.splice(1, 0, {
-                            icon: 'fa-volume-high',
-                            label: '朗读这条',
-                            fn: function () { speakMessage(msgEl); }
-                        });
-                    }
-                } catch (e) { console.debug('[enhance] 右键菜单扩展失败:', e); }
-                return items;
-            };
-            window.__enhCtxWrapped = true;
-        }
+        hooks.register('message:context-menu', function (msgEl, items) {
+            try {
+                if (msgEl && !msgEl.classList.contains('director') && !msgEl.classList.contains('sent')) {
+                    items.splice(1, 0, {
+                        icon: 'fa-volume-high',
+                        label: '朗读这条',
+                        fn: function () { speakMessage(msgEl); }
+                    });
+                }
+            } catch (e) { console.debug('[enhance] 右键菜单扩展失败:', e); }
+        });
     }
 
     function bindEvents() {

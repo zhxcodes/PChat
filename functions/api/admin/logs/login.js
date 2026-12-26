@@ -78,7 +78,7 @@ export async function onRequestPut({ request, env, data }) {
       adminId: data && data.userId,
       action: 'login_logs.retention',
       target: `${retention}d`,
-      ip: getClientIp(request),
+      ip: getClientIp(request, env),
     });
 
     return json({ success: true, retention_days: retention, deleted });

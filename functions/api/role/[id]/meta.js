@@ -4,13 +4,16 @@
 // 认证由 /api/_middleware.js 统一处理（data.userId）
 // 注意：KV key 必须带 userId（meta_${userId}_${id}），否则不同用户的同名 contact_id 会互相覆盖。
 
-import { json, getUserId, LIMITS } from '../../../_lib.js';
+import { json, getUserId, LIMITS, normalizeContactId } from '../../../_lib.js';
 
 export async function onRequestGet({ env, data, params }) {
   const userId = getUserId(data);
   if (!userId) return json({ error: '未登录' }, 401);
 
-  const { id } = params;
+  // 安全修复（P1-12）：id 直接拼进 KV key，必须先校验长度与字符集
+  const id = normalizeContactId(params.id);
+  if (!id) return json({ error: '角色 id 不合法' }, 400);
+
   const raw = await env.PROMPTS_KV.get(`meta_${userId}_${id}`);
   let parsed = {};
   if (raw) {
@@ -23,7 +26,8 @@ export async function onRequestPut({ request, env, data, params }) {
   const userId = getUserId(data);
   if (!userId) return json({ error: '未登录' }, 401);
 
-  const { id } = params;
+  const id = normalizeContactId(params.id);
+  if (!id) return json({ error: '角色 id 不合法' }, 400);
   const kvKey = `meta_${userId}_${id}`;
 
   let body;

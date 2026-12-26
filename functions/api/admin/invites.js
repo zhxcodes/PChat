@@ -133,7 +133,7 @@ export async function onRequestPost({ request, env, data }) {
       adminId: data.userId,
       action: 'invites.create',
       target: `count=${created.length},days=${expireDays}`,
-      ip: getClientIp(request),
+      ip: getClientIp(request, env),
     });
 
     return json({ success: true, count: created.length, invites: created }, 201);

@@ -1,15 +1,20 @@
 // static/js/theme.js
 // ========================================
 // 主题初始化（默认明亮，优先本地存储）
-// 注意：聊天页 app.js 会定义同名 setTheme 覆盖本实现（带丝滑过渡与图标切换）；
-// 本文件负责管理后台等页面的首屏主题应用与切换。
+// 说明（P2-11）：本文件只服务管理后台等「没有 app.js」的页面，内部函数改名为 applyTheme，
+// 不再与 app.js 的全局 setTheme 同名 —— 同名函数靠加载顺序决定行为，是历史遗留的隐患。
+// 如果当前页面已经有全局 setTheme（聊天页），优先复用它，保证两处行为一致。
 // ========================================
 document.addEventListener('DOMContentLoaded', () => {
     const themeBtns = document.querySelectorAll('.theme-btn');
     const html = document.documentElement;
     const savedTheme = localStorage.getItem('theme') || 'light';
 
-    function setTheme(theme) {
+    function applyTheme(theme) {
+        // 聊天页的 setTheme 带过渡动画与图标切换，存在时直接复用
+        if (typeof window.setTheme === 'function' && window.setTheme !== applyTheme) {
+            try { window.setTheme(theme); return; } catch (e) { /* 回退到本地实现 */ }
+        }
         if (theme === 'system') {
             html.removeAttribute('data-theme');
         } else {
@@ -27,13 +32,13 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    setTheme(savedTheme);
+    applyTheme(savedTheme);
     updateActiveButton(savedTheme);
 
     themeBtns.forEach(btn => {
         btn.addEventListener('click', () => {
             const theme = btn.dataset.theme;
-            setTheme(theme);
+            applyTheme(theme);
             updateActiveButton(theme);
         });
     });

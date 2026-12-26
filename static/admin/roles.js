@@ -230,9 +230,15 @@ function bindEvents() {
 async function loadRoleExtra(contact) {
     if (!contact || contact.contact_type !== 'ai') return;
     try {
-        const metaRes = await fetch(`/api/role/${contact.contact_id}/meta`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-        });
+        // P2-3：meta / prompt 两个 KV 请求并发发出，不再串行等两次往返
+        const [metaRes, promptRes] = await Promise.all([
+            fetch(`/api/role/${contact.contact_id}/meta`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            }),
+            fetch(`/api/role/${contact.contact_id}/prompt`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            }),
+        ]);
         if (metaRes.ok) {
             const meta = await metaRes.json();
             contact.greeting = meta.greeting || '';
@@ -240,9 +246,6 @@ async function loadRoleExtra(contact) {
             contact.scene = meta.scene || '';
             contact.appearance = meta.appearance || '';
         }
-        const promptRes = await fetch(`/api/role/${contact.contact_id}/prompt`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-        });
         if (promptRes.ok) {
             const data = await promptRes.json();
             contact.prompt = data.prompt || '';
@@ -276,9 +279,12 @@ async function loadContacts(forceRefresh = false) {
         contacts = await res.json();
 
         // 对每个 AI 角色，尝试从 KV 读取额外数据（开场白/格式/场景/外貌/提示词）
+        // P2-3：分小批并发拉取（每批 6 个），比逐个 await 快一个量级，又不会一次打爆 KV / 触发限流
         if (!showArchived) {
-            for (const contact of contacts) {
-                await loadRoleExtra(contact);
+            const aiContacts = contacts.filter(c => c && c.contact_type === 'ai');
+            const BATCH = 6;
+            for (let i = 0; i < aiContacts.length; i += BATCH) {
+                await Promise.all(aiContacts.slice(i, i + BATCH).map(loadRoleExtra));
             }
             setContactsCache(contacts);
         }
@@ -287,7 +293,7 @@ async function loadContacts(forceRefresh = false) {
         updateStats();
     } catch (err) {
         console.error('加载联系人失败:', err);
-        contactsBody.innerHTML = `<tr><td colspan="3" class="loading-text">❌ 加载失败: ${err.message}</td></tr>`;
+        contactsBody.innerHTML = `<tr><td colspan="3" class="loading-text">❌ 加载失败: ${escapeHtml(String(err && err.message ? err.message : err))}</td></tr>`;
         showToast('加载失败: ' + err.message, 'error');
     }
 }
@@ -644,10 +650,10 @@ async function saveContact() {
             throw new Error(err.error || '保存失败');
         }
 
-        // 2. 如果是 AI，更新 KV
+        // 2. 如果是 AI，更新 KV（P2-3：逐个检查 res.ok，失败要提示，不能假装保存成功）
         if (isAI) {
             // 更新 meta (greeting, format)
-            await fetch(`/api/role/${contact.contact_id}/meta`, {
+            const metaRes = await fetch(`/api/role/${contact.contact_id}/meta`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -661,9 +667,13 @@ async function saveContact() {
                     name: updates.display_name
                 })
             });
+            if (!metaRes.ok) {
+                const err = await metaRes.json().catch(() => ({}));
+                throw new Error(err.error || `角色设定保存失败（HTTP ${metaRes.status}）`);
+            }
 
             // 更新 prompt
-            await fetch(`/api/role/${contact.contact_id}/prompt`, {
+            const promptRes = await fetch(`/api/role/${contact.contact_id}/prompt`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -673,6 +683,10 @@ async function saveContact() {
                     prompt: updates.prompt
                 })
             });
+            if (!promptRes.ok) {
+                const err = await promptRes.json().catch(() => ({}));
+                throw new Error(err.error || `提示词保存失败（HTTP ${promptRes.status}）`);
+            }
         }
 
         // 3. 刷新联系人列表

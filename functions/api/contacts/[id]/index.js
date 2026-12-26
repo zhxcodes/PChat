@@ -22,7 +22,10 @@ export async function onRequestGet({ env, data, params }) {
   return json(contact);
 }
 
-export async function onRequestPut({ request, env, data, params, ctx }) {
+// 注意（P1-5 同类问题）：handler 入参就是 context 本身，waitUntil 在它身上而不在嵌套字段里。
+export async function onRequestPut(context) {
+  const { request, env, data, params } = context;
+  const waitUntil = (typeof context.waitUntil === 'function') ? context.waitUntil.bind(context) : null;
   const userId = getUserId(data);
   if (!userId) return json({ error: '未登录' }, 401);
 
@@ -102,8 +105,8 @@ export async function onRequestPut({ request, env, data, params, ctx }) {
     // 记忆窗口被修改 → 立即把尚未提取的消息补提成记忆（后台执行，不阻塞响应）
     if (memWindowChanged && existing.contact_id) {
       try {
-        if (ctx && typeof ctx.waitUntil === 'function') {
-          ctx.waitUntil(maybeExtractMemory(env, userId, existing.contact_id));
+        if (waitUntil) {
+          waitUntil(maybeExtractMemory(env, userId, existing.contact_id));
         } else {
           maybeExtractMemory(env, userId, existing.contact_id);
         }

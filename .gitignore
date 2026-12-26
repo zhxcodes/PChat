@@ -10,7 +10,6 @@
 
 # 依赖
 node_modules/
-docs-src/node_modules/
 
 # 本地生效的 wrangler 配置（由 wrangler.example.toml 生成，含真实 ID，禁止提交）
 wrangler.toml
@@ -34,9 +33,17 @@ wrangler.toml.dev-backup
 schema.local.sql
 
 # 文档构建产物缓存 / 临时产物
-docs-src/.vitepress/cache/
-docs-src/.vitepress/dist/
 .verify-functions/
+
+# 本地快照（npm run snapshot，用于误删恢复，不入库）
+snapshots/
+
+# 构建产物（npm run build 生成，部署上传 dist/；源在 static/）
+dist/
+
+# Lighthouse CI 报告与运行产物（本地 audit:lighthouse 生成）
+lhci-report/
+.lighthouseci/
 
 # 临时目录
 .tmp/
@@ -49,4 +56,4 @@ Thumbs.db
 *.log
 
 # 说明：static/docs/ 是文档「发布产物」，必须入库（它才是线上 /docs/），
-#       所以这里不忽略它；要改文档请改 docs-src/ 后跑 npm run docs:build。
+#       所以这里不忽略它。

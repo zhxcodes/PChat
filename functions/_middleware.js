@@ -16,13 +16,16 @@ const SECURITY_HEADERS = {
   'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy': [
     "default-src 'self'",
-    // marked / DOMPurify 由 jsdelivr 提供，font-awesome 由 cdnjs 提供
-    // 第 9 项：Turnstile 组件与其校验接口来自 challenges.cloudflare.com
-    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://challenges.cloudflare.com",
-    "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
+    // marked / DOMPurify / ECharts / Font Awesome 全部本地自托管（static/js/、static/vendor/），
+    // 不再依赖 jsdelivr / cdnjs 外链；只剩 Turnstile 来自 challenges.cloudflare.com。
+    // Cloudflare Web Analytics 的 beacon 由 Cloudflare 自动注入 HTML，域名是
+    // static.cloudflareinsights.com（脚本）+ cloudflareinsights.com/cdn-cgi/rum（上报），
+    // 不放行的话浏览器每次访问都会报 CSP 违规（脚本被拦，图表之外的统计也失效）。
+    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com",
+    "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
-    "font-src 'self' data: https://cdnjs.cloudflare.com",
-    "connect-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://challenges.cloudflare.com data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self' https://challenges.cloudflare.com https://cloudflareinsights.com data: blob:",
     "frame-src https://challenges.cloudflare.com",
     "object-src 'none'",
     "base-uri 'self'",

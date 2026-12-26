@@ -1,7 +1,7 @@
 # ============================================================
 # PChat 部署流水线（v1.0 起唯一部署入口）
 # ------------------------------------------------------------
-# 顺序固定：checkout → setup-node → npm ci → 应用 D1 迁移 → 构建 → Direct Upload 部署
+# 顺序固定：checkout → setup-node → npm ci → 应用 D1 迁移 → 构建（static→dist 压缩）→ Direct Upload 部署 dist/
 #
 # 行为约定（重要）：
 #   - 未配置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID 时，preflight 会判定「跳过」，
@@ -135,15 +135,16 @@ jobs:
             echo "补上该 Secret 后重新运行本工作流即可建表。";
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ---------- 2) 构建（静态资源自检，不做迁移） ----------
+      # ---------- 2) 构建（校验源 + 压缩到 dist/，不做迁移） ----------
       - name: 构建
         run: npm run build
 
-      # ---------- 3) Direct Upload 部署（预构建产物） ----------
+      # ---------- 3) Direct Upload 部署（dist/ 是 npm run build 的压缩产物） ----------
       - name: 部署到 Cloudflare Pages
         run: |
           set -euo pipefail
-          npx wrangler pages deploy static \
+          test -f dist/index.html || { echo "::error::dist/ 缺少 index.html：npm run build 未产出"; exit 1; }
+          npx wrangler pages deploy dist \
             --project-name "$PAGES_PROJECT_NAME" \
             --branch main
           {

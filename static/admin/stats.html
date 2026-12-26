@@ -18,12 +18,14 @@
             window.updateFavicon();
         })();
     </script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- P2-5：图标样式本地自托管（见 static/vendor/font-awesome），不再请求 cdnjs -->
+    <link rel="stylesheet" href="/vendor/font-awesome/css/all.min.css">
     <link rel="stylesheet" href="/css/theme.css">
     <link rel="stylesheet" href="/css/base.css">
     <link rel="stylesheet" href="/css/components.css">
     <link rel="stylesheet" href="AGM.css">
     <link rel="stylesheet" href="stats.css">
+    <script src="/js/vitals.js" defer></script>
 </head>
 <body>
 
@@ -39,8 +41,8 @@
                 <button class="settings-option-btn active" data-days="30">近 30 天</button>
                 <button class="settings-option-btn" data-days="90">近 90 天</button>
             </div>
-            <button id="themeToggleBtn" class="btn-icon" title="切换明暗主题"><i class="fas fa-moon"></i></button>
-            <button id="refreshBtn" class="btn-icon" title="刷新"><i class="fas fa-sync-alt"></i></button>
+            <button id="themeToggleBtn" class="btn-icon" title="切换明暗主题" aria-label="切换明暗主题"><i class="fas fa-moon"></i></button>
+            <button id="refreshBtn" class="btn-icon" title="刷新" aria-label="刷新"><i class="fas fa-sync-alt"></i></button>
         </div>
     </header>
 
@@ -96,9 +98,11 @@
         <div id="perContact" style="height: 300px;"></div>
     </section>
 
-    <script src="/js/theme.js"></script>
-    <script src="../js/storage.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/echarts@6/dist/echarts.min.js"></script>
-    <script src="stats.js"></script>
+    <!-- P2-5：底部脚本统一 defer，不阻塞首帧（ECharts 解析延后到首屏绘制之后） -->
+    <script src="/js/theme.js" defer></script>
+    <script src="../js/storage.js" defer></script>
+    <!-- 图表库改为本地自托管，见 admin.html 中的说明 -->
+    <script src="/js/vendor/echarts.min.js" defer></script>
+    <script src="stats.js" defer></script>
 </body>
 </html>

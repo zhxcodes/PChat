@@ -1,11 +1,13 @@
 -- ============================================================
+-- ⚠️ 仅供阅读 / 参照，不参与部署。唯一事实来源是 migrations/（d1_migrations 账本）。
+--    改结构请新增 migrations/*.sql，不要改本文件后就以为上线生效了。
 -- PersonalChat 数据库结构（D1 / SQLite）—— 多用户安全架构 Phase 1
 -- ============================================================
 -- 这个东西是什么：**当前完整结构的参照文件**，也是基线迁移的来源。
 --   正式升级/建库请走迁移账本（d1_migrations），不要直接执行本文件：
 --     - 普通使用者：Pages 生产构建自动执行（postbuild），无需操作；
 --     - 开发者：npm run db:migrate / npm run db:migrate:local
---   参见 migrations/README.md 与 docs-src/database.md。
+--   参见 migrations/README.md。
 -- 幂等性：建表、建索引全部 IF NOT EXISTS，可在全新库上重复执行。
 -- 与基线迁移的关系：migrations/20261120000000_baseline.sql 由本文件正文生成
 --   （npm run db:baseline:sync）。改了本文件就要重新 sync，否则 npm run db:baseline:check 会失败。
@@ -82,6 +84,15 @@ CREATE INDEX IF NOT EXISTS idx_user_usage_date ON user_usage(date);
 -- 邀请码表（注册需邀请时使用）
 -- created_by / used_by 可为 NULL：NULL 表示系统生成 / 尚未使用；
 -- 用户被删除时置 NULL，保留邀请码本身作为审计记录。
+-- 原子限流计数器（1.0.1 新增，见 migrations/20261205000000_rate_limits.sql）
+CREATE TABLE IF NOT EXISTS rate_limits (
+    bucket       TEXT PRIMARY KEY,          -- 限流维度（IP / 用户 / 系统 Key 等）
+    window_start INTEGER NOT NULL,          -- 当前窗口起点（epoch ms）
+    count        INTEGER NOT NULL DEFAULT 0,-- 窗口内已计数
+    updated_at   INTEGER NOT NULL           -- 最近一次写入（epoch ms，用于清理过期行）
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_updated ON rate_limits(updated_at);
+
 CREATE TABLE IF NOT EXISTS invite_codes (
     code TEXT PRIMARY KEY,
     created_by INTEGER,
@@ -150,7 +161,7 @@ CREATE TABLE IF NOT EXISTS contacts (
 
 -- 消息表（支持联系人过滤）
 CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,   -- 1.1.1：必须 AUTOINCREMENT，避免删最后一条后 id 被复用导致游标漏推
     username TEXT NOT NULL,
     content TEXT NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,

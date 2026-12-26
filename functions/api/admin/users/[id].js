@@ -75,7 +75,7 @@ export async function onRequestPut({ request, env, data, params }) {
     adminId,
     action,
     target: `user:${targetId}`,
-    ip: getClientIp(request),
+    ip: getClientIp(request, env),
   });
 
   return json({

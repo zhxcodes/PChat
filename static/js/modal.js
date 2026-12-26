@@ -43,6 +43,26 @@ function normalizeAvatarPath(src) {
     return '/' + s;
 }
 
+// ===== 无障碍焦点管理（1.0.3） =====
+// - 弹窗内 Tab / Shift+Tab 循环，不会跑到背后的页面上
+// - Esc 等价于点关闭按钮（走各弹窗自己的关闭逻辑，Promise 也能正常 resolve）
+// - 关闭后把焦点还给打开弹窗的元素
+// - 容器带 role="dialog" + aria-modal="true" + aria-labelledby（取第一个标题）
+// 注意：只在 CSS 里 .modal 可见（.active）时才拦截键盘，避免隐藏弹窗吃掉按键。
+const MODAL_FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), ' +
+    'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+let modalTitleSeq = 0;
+
+function modalFocusable(container) {
+    if (!container) return [];
+    return Array.prototype.slice.call(container.querySelectorAll(MODAL_FOCUSABLE)).filter((el) => {
+        if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+        // offsetParent 为 null 视为不可见（fixed 定位元素也返回 null，但弹窗内没有 fixed 控件）
+        if (el.offsetParent === null && el !== document.activeElement) return false;
+        return true;
+    });
+}
+
 // 创建模态框 DOM
 function createModal() {
     const overlay = document.createElement('div');
@@ -53,20 +73,83 @@ function createModal() {
     container.style.maxWidth = '420px';
     container.style.width = '90%';
     container.style.padding = '0';
+    container.setAttribute('role', 'dialog');
+    container.setAttribute('aria-modal', 'true');
+    container.setAttribute('tabindex', '-1'); // 没有可聚焦控件时也能把焦点收进弹窗
 
     overlay.appendChild(container);
     document.body.appendChild(overlay);
 
+    // 记录打开前的焦点，关闭后归还（键盘 / 读屏用户能回到触发位置）
+    const opener = document.activeElement;
+    overlay.__prevFocus = (opener && opener !== document.body && typeof opener.focus === 'function') ? opener : null;
+
+    overlay.addEventListener('keydown', (e) => {
+        if (!overlay.classList.contains('active')) return;
+        if (e.key === 'Escape') {
+            // 自己处理并阻止冒泡：否则 app.js 的全局 Esc 只做 hideModal，Promise 不会 resolve
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = container.querySelector('.close-btn');
+            if (btn) btn.click();
+            else closeModalElement(overlay);
+            return;
+        }
+        if (e.key !== 'Tab') return;
+        const items = modalFocusable(container);
+        if (items.length === 0) {
+            e.preventDefault();
+            container.focus();
+            return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        const inside = container.contains(active);
+        if (e.shiftKey) {
+            if (!inside || active === first || active === container) {
+                e.preventDefault();
+                last.focus();
+            }
+        } else if (!inside || active === last) {
+            e.preventDefault();
+            first.focus();
+        }
+    });
+
     // 下一帧加 active，触发淡入 + 弹出动画
-    requestAnimationFrame(() => overlay.classList.add('active'));
+    requestAnimationFrame(() => {
+        overlay.classList.add('active');
+        // 读屏标题：取弹窗内第一个 h2/h3，绑定为 aria-labelledby（调用方设了 aria-label 就不覆盖）
+        if (!container.hasAttribute('aria-label') && !container.hasAttribute('aria-labelledby')) {
+            const heading = container.querySelector('h2, h3');
+            if (heading) {
+                if (!heading.id) heading.id = 'modal-title-' + (++modalTitleSeq);
+                container.setAttribute('aria-labelledby', heading.id);
+            }
+        }
+        // 初始焦点：优先 data-autofocus → 主按钮 → 第一个可聚焦项 → 容器本身
+        // 用 rAF 而不是同步，是为了让调用方先把 innerHTML 填好
+        if (!container.contains(document.activeElement)) {
+            const target = container.querySelector('[data-autofocus]') ||
+                container.querySelector('.btn-accent, .btn-primary') ||
+                modalFocusable(container)[0] || container;
+            try { target.focus(); } catch (e) { /* 忽略 */ }
+        }
+    });
     return { overlay, container };
 }
 
 function closeModalElement(overlay) {
     if (!overlay) return;
     overlay.classList.remove('active');
+    const prev = overlay.__prevFocus;
     setTimeout(() => {
         if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        // 焦点归还：只有原元素还在文档里才恢复，避免把焦点丢给已删除的按钮
+        if (prev && document.contains(prev)) {
+            try { prev.focus(); } catch (e) { /* 忽略 */ }
+        }
     }, 280);
 }
 
@@ -78,7 +161,7 @@ window.showAlert = function(message, title = '提示') {
         container.innerHTML = `
             <div class="modal-header">
                 <h2>${escapeHtml(title)}</h2>
-                <button class="close-btn" id="alert-close">&times;</button>
+                <button type="button" class="close-btn" id="alert-close" aria-label="关闭">&times;</button>
             </div>
             <div class="modal-body">
                 <p style="margin: 0; line-height: 1.6;">${escapeHtml(message)}</p>
@@ -109,7 +192,7 @@ window.showConfirm = function(message, title = '确认', confirmText = '确定',
         container.innerHTML = `
             <div class="modal-header">
                 <h2>${escapeHtml(title)}</h2>
-                <button class="close-btn" id="confirm-close">&times;</button>
+                <button type="button" class="close-btn" id="confirm-close" aria-label="关闭">&times;</button>
             </div>
             <div class="modal-body">
                 <p style="margin: 0; line-height: 1.6;">${escapeHtml(message)}</p>
@@ -142,11 +225,11 @@ window.showPrompt = function(message, defaultValue = '', title = '输入') {
         container.innerHTML = `
             <div class="modal-header">
                 <h2>${escapeHtml(title)}</h2>
-                <button class="close-btn" id="prompt-close">&times;</button>
+                <button type="button" class="close-btn" id="prompt-close" aria-label="关闭">&times;</button>
             </div>
             <div class="modal-body">
                 <p style="margin: 0 0 12px 0; line-height: 1.6;">${escapeHtml(message)}</p>
-                <input type="text" id="prompt-input" value="${escapeHtml(defaultValue)}" style="width:100%; padding:10px 14px; background:var(--card-bg); border:1px solid var(--border-color); border-radius:20px; color:var(--text-primary); font-size:0.95rem; outline:none; box-sizing:border-box;">
+                <input type="text" id="prompt-input" data-autofocus value="${escapeHtml(defaultValue)}" style="width:100%; padding:10px 14px; background:var(--card-bg); border:1px solid var(--border-color); border-radius:20px; color:var(--text-primary); font-size:0.95rem; outline:none; box-sizing:border-box;">
                 <div class="form-actions" style="margin-top: 16px;">
                     <button class="btn-secondary" id="prompt-cancel">取消</button>
                     <button class="btn-accent" id="prompt-ok">确定</button>

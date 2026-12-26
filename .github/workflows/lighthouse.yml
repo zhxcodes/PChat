@@ -1,0 +1,50 @@
+# ============================================================
+# Lighthouse CI（1.1.0 新增）—— 前端性能 / 无障碍回归挡板
+# ------------------------------------------------------------
+# 对 npm run build 产出的 dist/（真实部署产物，含压缩后的 JS/CSS）跑 Lighthouse：
+#   - staticDistDir：LHCI 自带静态服务器，不需要起 wrangler / D1 / API；
+#   - 预算阈值写在 lighthouserc.json，目前全部是 warn（只报告不拦合并）——
+#     先攒几次基线再收紧成 error，避免一上来把流水线染红；
+#   - 报告以 artifact 形式上传，可在 Actions 运行页下载查看。
+# 本地等价命令：npm run audit:lighthouse（需要本机有 Chrome；见 lighthouserc.json）
+# ============================================================
+name: Lighthouse
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lighthouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建压缩产物（static → dist）
+        run: npm run build
+
+      - name: 运行 Lighthouse CI（预算 warn，不阻断）
+        run: npx --yes @lhci/cli@0.15.1 autorun --config=./lighthouserc.json
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-report
+          path: lhci-report/
+          if-no-files-found: ignore

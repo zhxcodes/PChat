@@ -54,24 +54,37 @@ export async function onRequestDelete({ request, env, data, params }) {
       memIds = (rows.results || []).map((r) => r.id);
     } catch (e) { /* 忽略 */ }
 
-    // 级联删除（每步独立容错）
-    for (const [sql, msg] of [
-      ['DELETE FROM chat_history WHERE user_id = ? AND contact_id = ?', 'chat_history'],
-      ['DELETE FROM messages WHERE user_id = ? AND contact_id = ?', 'messages'],
-      ['DELETE FROM memories WHERE user_id = ? AND contact_id = ?', 'memories'],
-      ['DELETE FROM commitments WHERE user_id = ? AND contact_id = ?', 'commitments'],
-    ]) {
-      try {
-        await env.DB.prepare(sql).bind(userId, cid).run();
-      } catch (e) { console.error(`删除 ${msg} 失败:`, e.message); }
-    }
-
+    // 级联删除改为单次 batch 事务（修复 P1-4）：
+    // 原实现 4 条 DELETE 各自 try/catch，中途失败会留下「联系人还在但消息没了」的半删状态，
+    // 且漏掉 favorites / reactions / message_edits 关联表（留下孤儿数据）。
+    // 顺序：先清关联表（子查询依赖 chat_history 仍存在）→ 业务数据 → 最后删联系人本体。
+    // 任一条失败整个 batch 回滚并返回 500，不会出现部分删除。
     try {
-      await env.DB.prepare('DELETE FROM contacts WHERE id = ? AND user_id = ?')
-        .bind(id, userId).run();
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM favorites WHERE user_id = ? AND contact_id = ?')
+          .bind(userId, cid),
+        env.DB.prepare(
+          `DELETE FROM reactions WHERE user_id = ? AND message_id IN (
+             SELECT id FROM chat_history WHERE user_id = ? AND contact_id = ?)`
+        ).bind(userId, userId, cid),
+        env.DB.prepare(
+          `DELETE FROM message_edits WHERE message_id IN (
+             SELECT id FROM chat_history WHERE user_id = ? AND contact_id = ?)`
+        ).bind(userId, cid),
+        env.DB.prepare('DELETE FROM chat_history WHERE user_id = ? AND contact_id = ?')
+          .bind(userId, cid),
+        env.DB.prepare('DELETE FROM messages WHERE user_id = ? AND contact_id = ?')
+          .bind(userId, cid),
+        env.DB.prepare('DELETE FROM memories WHERE user_id = ? AND contact_id = ?')
+          .bind(userId, cid),
+        env.DB.prepare('DELETE FROM commitments WHERE user_id = ? AND contact_id = ?')
+          .bind(userId, cid),
+        env.DB.prepare('DELETE FROM contacts WHERE id = ? AND user_id = ?')
+          .bind(id, userId),
+      ]);
     } catch (e) {
-      console.error('删除 contacts 失败:', e.message);
-      return json({ error: '删除联系人记录失败' }, 500);
+      console.error('彻底删除联系人失败（事务已回滚）:', e.message);
+      return json({ error: '删除失败，数据已回滚' }, 500);
     }
 
     // 清理 KV（失败不影响删除结果）；角色设定 key 带 userId，避免误删其他用户的同名角色

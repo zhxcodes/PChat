@@ -1,0 +1,1 @@
+import{_ as i,o as a,c as t,a3 as n}from"./chunks/framework.BQQJ5pYv.js";const E=JSON.parse('{"title":"数据管理","description":"","frontmatter":{},"headers":[],"relativePath":"data.md","filePath":"data.md"}'),h={name:"data.md"};function l(e,s,o,k,p,r){return a(),t("div",null,[...s[0]||(s[0]=[n("",29)])])}const g=i(h,[["render",l]]);export{E as __pageData,g as default};

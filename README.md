@@ -6,7 +6,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Cloudflare Pages](https://img.shields.io/badge/Cloudflare-Pages-orange)](https://pages.cloudflare.com/)
-[![Version](https://img.shields.io/badge/version-1.0.0-green)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.1-green)](static/update_log/1.X/1.1.md)
 
 [文档](https://bypc.us.ci/docs/) · [部署指南](https://bypc.us.ci/docs/deploy) · [数据库与迁移](https://bypc.us.ci/docs/database) · [快速上手指南](https://bypc.us.ci/docs/getting-started)
 
@@ -34,7 +34,7 @@ PChat 为自托管的多用户 AI 角色对话站点，运行于 Cloudflare Page
 | `migrations/` | D1 迁移（基线 + 增量），由 Actions 执行并写入 `d1_migrations` 账本 |
 | `.github/workflows/deploy.yml` | 唯一部署入口：迁移 → 构建 → 部署 |
 | `package.json` | 构建脚本与依赖（`wrangler` 精确锁定 `4.166.0`） |
-| `tools/` | 构建自检与本地开发辅助（4 个脚本） |
+| `tools/` | 构建自检、本地开发辅助、文档构建、冒烟测试 |
 | `wrangler.example.toml` | 配置模板（全部占位符，不含真实 ID） |
 | `schema.sql` | 结构阅读参考，**不参与部署**，不用于初始化数据库 |
 
@@ -153,4 +153,4 @@ npx wrangler d1 migrations apply DB --local     # 本地库建表
 
 ## 许可证
 
-本项目基于 [GPL-3.0](LICENSE) 开源。当前版本 v1.0.0，更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+本项目基于 [GPL-3.0](LICENSE) 开源。当前版本 v1.1.1，更新记录见 [static/update_log/1.X/1.1.md](static/update_log/1.X/1.1.md)（0.x 存档在 [static/update_log/0.X/](static/update_log/0.X/)）。

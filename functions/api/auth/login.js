@@ -25,6 +25,9 @@ import {
   getClientIp,
   logLoginAttempt,
   constantTimeEqual,
+  rateLimitHit,
+  rateLimitPeek,
+  rateLimitReset,
   ENV_ADMIN_PROTECTED_HASH,
 } from '../../_lib.js';
 
@@ -35,84 +38,30 @@ const USER_FAIL_MAX = 5;                     // 单账号窗口内最大失败�
 const PASSWORD_MAX = 128;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 会话 7 天
 
-// 登录频率限制（基于 KV 的近似计数；KV 异常时放行，避免锁死用户）
-async function getLoginRateRecord(env, request) {
-  try {
-    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-    const key = `rl_login_${ip}`;
-    const now = Date.now();
-    const raw = await env.PROMPTS_KV.get(key, { type: 'json' });
-    let rec = (raw && typeof raw.count === 'number') ? raw : { count: 0, first: now };
-    if (now - rec.first > RATE_LIMIT_WINDOW_MS) {
-      rec = { count: 0, first: now };
-    }
-    return { key, rec, now };
-  } catch (e) {
-    return null;
-  }
+// 登录限流维度键（安全修复 P1-4）。
+// 关键点：没有真实 IP 时**绝不使用共享键**（旧实现会共用 rl_login_unknown，
+// 让所有匿名来源互相锁死）。优先 CF-Connecting-IP，其次按 cf-ray 区分，两者都没有就拒绝。
+function loginIpBucket(request, env) {
+  const ip = getClientIp(request, env);
+  if (ip) return `login_ip_${ip}`;
+  const ray = String(request.headers.get('cf-ray') || '').trim();
+  if (ray) return `login_ray_${ray.split('-')[0].slice(0, 40)}`;
+  return '';
 }
 
-async function recordLoginFailure(env, rate) {
-  if (!rate) return;
-  try {
-    rate.rec.count += 1;
-    await env.PROMPTS_KV.put(rate.key, JSON.stringify(rate.rec), {
-      expirationTtl: Math.ceil(RATE_LIMIT_WINDOW_MS / 1000),
-    });
-  } catch (e) { /* 忽略 */ }
+// 账号维度键（去首尾空白 + 小写，避免 "Admin" / "admin " 各占一个计数器绕过限制）
+function userFailBucket(username) {
+  const norm = String(username == null ? '' : username).trim().toLowerCase().slice(0, 100);
+  return `login_user_${norm}`;
 }
 
-async function clearLoginRate(env, rate) {
-  if (!rate) return;
-  try { await env.PROMPTS_KV.delete(rate.key); } catch (e) { /* 忽略 */ }
-}
-
-// ---------- 账号维度防爆破 ----------
-// key 归一化（去首尾空白 + 小写）：避免 "Admin" / "admin " 这类变体各占一个计数器绕过限制。
-// KV 是最终一致存储，计数可能与实际有秒级偏差（与 IP 限流口径一致，够用且不会误锁）。
-function userFailKey(username) {
-  return `rl_login_user_${String(username == null ? '' : username).trim().toLowerCase().slice(0, 100)}`;
-}
-
-async function getUserFailRecord(env, username) {
-  try {
-    const key = userFailKey(username);
-    const now = Date.now();
-    const raw = await env.PROMPTS_KV.get(key, { type: 'json' });
-    let rec = (raw && typeof raw.count === 'number') ? raw : { count: 0, first: now };
-    // 超出窗口（15 分钟）重新计数
-    if (now - rec.first > USER_FAIL_WINDOW_MS) {
-      rec = { count: 0, first: now };
-    }
-    return { key, rec, now };
-  } catch (e) {
-    return null; // KV 异常时放行，避免因存储故障锁死账号
-  }
-}
-
-async function recordUserFailure(env, fail) {
-  if (!fail) return;
-  try {
-    fail.rec.count += 1;
-    await env.PROMPTS_KV.put(fail.key, JSON.stringify(fail.rec), {
-      expirationTtl: Math.ceil(USER_FAIL_WINDOW_MS / 1000),
-    });
-  } catch (e) { /* 忽略 */ }
-}
-
-// 登录成功（或密码正确但账号被停用）时清空账号失败计数，避免误伤正常用户
-async function clearUserFailure(env, fail) {
-  if (!fail) return;
-  try { await env.PROMPTS_KV.delete(fail.key); } catch (e) { /* 忽略 */ }
-}
-
-// 登录审计（旁路能力，失败不影响登录）
+// ---------- 登录审计（旁路能力，失败不影响登录） ----------
 async function logLogin(env, request, entry) {
   await logLoginAttempt(env, {
     userId: entry && entry.userId,
     status: entry && entry.status,
     reason: entry && entry.reason,
-    ip: getClientIp(request),
+    ip: getClientIp(request, env),
     userAgent: request.headers.get('User-Agent') || '',
   });
 }
@@ -128,18 +77,33 @@ function envAdminConfigured(env) {
 }
 
 // 确保环境变量管理员在 users 表中有对应账号（role = admin、状态正常、密码哈希为占位值）。
-// 已存在同名账号时直接认领：覆盖 role/status/password_hash，使该账号只能用环境变量密码登录。
+// 安全修复（P1-1）：已存在同名账号时**不再静默认领并提权**。
+// 只有当该账号确实由本机制创建（password_hash 为 ENV_ADMIN_PROTECTED_HASH 占位值）时，
+// 才把它修正为 role=admin / status=active；否则说明该名字先被普通用户注册/改名占用，
+// 直接报错拒绝登录，交由运维人工处理，避免「抢注管理员用户名即提权」。
+class EnvAdminConflictError extends Error {
+  constructor(message) {
+    super(message);
+    this.code = 'ENV_ADMIN_CONFLICT';
+  }
+}
+
 async function ensureEnvAdminUser(env, username) {
   const selectSql = 'SELECT id, username, avatar, role, status, password_hash FROM users WHERE username = ?';
   const existing = await env.DB.prepare(selectSql).bind(username).first();
 
   if (existing) {
-    if (existing.role !== 'admin'
-      || existing.status !== 'active'
-      || existing.password_hash !== ENV_ADMIN_PROTECTED_HASH) {
+    if (existing.password_hash !== ENV_ADMIN_PROTECTED_HASH) {
+      // 该账号是普通用户自己注册/改名得到的，绝不覆盖其密码、绝不提权
+      console.error(`🚨 环境变量管理员用户名 ${username} 已被 uid=${existing.id} 的非受管账号占用，拒绝登录`);
+      throw new EnvAdminConflictError(
+        '管理员账号被非受管账号占用，请运维处理（改 ADMIN_USERNAME 或手动清理该账号）'
+      );
+    }
+    if (existing.role !== 'admin' || existing.status !== 'active') {
       await env.DB.prepare(
-        "UPDATE users SET role = 'admin', status = 'active', password_hash = ? WHERE id = ?"
-      ).bind(ENV_ADMIN_PROTECTED_HASH, existing.id).run();
+        "UPDATE users SET role = 'admin', status = 'active' WHERE id = ?"
+      ).bind(existing.id).run();
     }
     return {
       id: existing.id,
@@ -181,11 +145,32 @@ async function createSession(env, userId) {
   return token;
 }
 
+// 记一次失败：账号维度只在失败时计数（IP 维度在入口处已按每次尝试计数）
+async function noteLoginFailure(env, failBucket) {
+  await rateLimitHit(env, failBucket, USER_FAIL_MAX, USER_FAIL_WINDOW_MS);
+}
+
+// 登录成功（或密码正确但账号被停用）时清零两个维度，避免误伤正常用户
+async function clearLoginCounters(env, ipBucket, failBucket) {
+  await rateLimitReset(env, failBucket);
+  await rateLimitReset(env, ipBucket);
+}
+
 export async function onRequestPost({ request, env }) {
   try {
-    const rate = await getLoginRateRecord(env, request);
-    if (rate && rate.rec.count >= RATE_LIMIT_MAX) {
-      return json({ error: '尝试过于频繁，请 15 分钟后再试' }, 429);
+    // ---------- IP 维度限流（D1 原子计数，安全修复 P1-4） ----------
+    const ipBucket = loginIpBucket(request, env);
+    if (!ipBucket) {
+      // 既没有 CF-Connecting-IP 也没有 cf-ray：无法区分来源，拒绝而不是共用「unknown」键
+      return json({ error: '无法识别请求来源' }, 400);
+    }
+    const ipRate = await rateLimitHit(env, ipBucket, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS);
+    if (ipRate.limited) {
+      return json(
+        { error: '尝试过于频繁，请 15 分钟后再试' },
+        429,
+        { 'Retry-After': String(ipRate.retryAfter) }
+      );
     }
 
     let username, password, turnstileToken;
@@ -206,8 +191,9 @@ export async function onRequestPost({ request, env }) {
     }
 
     // ---------- 账号维度锁定检查（先于 Turnstile / 密码哈希，避免为已锁账号继续消耗算力） ----------
-    const fail = await getUserFailRecord(env, username);
-    if (fail && fail.rec.count >= USER_FAIL_MAX) {
+    const failBucket = userFailBucket(username);
+    const failPeek = await rateLimitPeek(env, failBucket, USER_FAIL_WINDOW_MS);
+    if (failPeek.count >= USER_FAIL_MAX) {
       await logLogin(env, request, { status: 'blocked', reason: 'user_rate_limited' });
       return json(
         { error: '该账号尝试过于频繁，请稍后再试' },
@@ -220,7 +206,7 @@ export async function onRequestPost({ request, env }) {
     // 且管理页「功能开关」里的人机验证开关打开时才校验；否则自动跳过（保持可用）。
     const turnstile = await getTurnstileState(env);
     if (turnstile.active) {
-      const tv = await verifyTurnstile(env, turnstileToken, getClientIp(request));
+      const tv = await verifyTurnstile(env, turnstileToken, getClientIp(request, env));
       if (!tv.ok) return json({ error: tv.error || '人机验证失败' }, 403);
     }
 
@@ -228,8 +214,7 @@ export async function onRequestPost({ request, env }) {
     const adminUsername = envAdminUsername(env);
     if (envAdminConfigured(env) && String(username) === adminUsername) {
       if (!constantTimeEqual(String(password), String(env.ADMIN_PASSWORD))) {
-        await recordLoginFailure(env, rate);
-        await recordUserFailure(env, fail);
+        await noteLoginFailure(env, failBucket);
         await logLogin(env, request, { status: 'failed', reason: 'bad_admin_password' });
         return json({ error: '用户名或密码错误' }, 401);
       }
@@ -239,8 +224,7 @@ export async function onRequestPost({ request, env }) {
         throw new Error('环境变量管理员账号创建失败（users.id 缺失）');
       }
 
-      await clearLoginRate(env, rate);
-      await clearUserFailure(env, fail);
+      await clearLoginCounters(env, ipBucket, failBucket);
       const token = await createSession(env, user.id);
       await logLogin(env, request, { userId: user.id, status: 'success', reason: 'env_admin' });
       writeEvent(env, { type: 'login', userId: user.id, detail: user.username, value: 1 });
@@ -258,32 +242,28 @@ export async function onRequestPost({ request, env }) {
     ).bind(username).first();
 
     if (!user) {
-      await recordLoginFailure(env, rate);
-      await recordUserFailure(env, fail);
+      await noteLoginFailure(env, failBucket);
       await logLogin(env, request, { status: 'failed', reason: 'user_not_found' });
       return json({ error: '用户名或密码错误' }, 401);
     }
 
     // 环境变量管理员的占位账号：永远不接受密码登录（即使有人猜中占位字符串）
     if (user.password_hash === ENV_ADMIN_PROTECTED_HASH) {
-      await recordLoginFailure(env, rate);
-      await recordUserFailure(env, fail);
+      await noteLoginFailure(env, failBucket);
       await logLogin(env, request, { userId: user.id, status: 'failed', reason: 'env_admin_protected' });
       return json({ error: '用户名或密码错误' }, 401);
     }
 
     const { valid, needsUpgrade } = await verifyPassword(password, user.password_hash);
     if (!valid) {
-      await recordLoginFailure(env, rate);
-      await recordUserFailure(env, fail);
+      await noteLoginFailure(env, failBucket);
       await logLogin(env, request, { userId: user.id, status: 'failed', reason: 'bad_password' });
       return json({ error: '用户名或密码错误' }, 401);
     }
 
     // 密码正确后才告知「已停用」，避免未认证请求被用来枚举账号状态
     if (user.status !== 'active') {
-      await clearLoginRate(env, rate);
-      await clearUserFailure(env, fail);
+      await clearLoginCounters(env, ipBucket, failBucket);
       await logLogin(env, request, {
         userId: user.id,
         status: 'blocked',
@@ -303,8 +283,7 @@ export async function onRequestPost({ request, env }) {
       }
     }
 
-    await clearLoginRate(env, rate);
-    await clearUserFailure(env, fail);
+    await clearLoginCounters(env, ipBucket, failBucket);
     const token = await createSession(env, user.id);
     await logLogin(env, request, { userId: user.id, status: 'success', reason: '' });
     writeEvent(env, { type: 'login', userId: user.id, detail: user.username, value: 1 });
@@ -320,6 +299,10 @@ export async function onRequestPost({ request, env }) {
       token,
     });
   } catch (err) {
+    if (err && err.code === 'ENV_ADMIN_CONFLICT') {
+      await logLogin(env, request, { status: 'blocked', reason: 'env_admin_conflict' });
+      return json({ error: err.message }, 500);
+    }
     console.error('登录错误:', err);
     return json({ error: '服务器错误，请稍后重试' }, 500);
   }

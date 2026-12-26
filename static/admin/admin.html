@@ -22,12 +22,14 @@
             }, 5000);
         })();
     </script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- P2-5：图标样式本地自托管（见 static/vendor/font-awesome），不再请求 cdnjs -->
+    <link rel="stylesheet" href="/vendor/font-awesome/css/all.min.css">
     <link rel="stylesheet" href="/css/theme.css">
     <link rel="stylesheet" href="/css/base.css">
     <link rel="stylesheet" href="/css/components.css">
     <link rel="stylesheet" href="AGM.css">
     <link rel="stylesheet" href="admin.css">
+    <script src="/js/vitals.js" defer></script>
 </head>
 <body>
 
@@ -48,8 +50,8 @@
             <span id="adminUser" class="user-badge"></span>
             <a href="roles.html" class="btn-icon" title="角色管理"><i class="fas fa-robot"></i></a>
             <a href="stats.html" class="btn-icon" title="数据统计"><i class="fas fa-chart-line"></i></a>
-            <button id="themeToggleBtn" class="btn-icon" title="切换明暗主题"><i class="fas fa-moon"></i></button>
-            <button id="refreshAllBtn" class="btn-icon" title="刷新全部"><i class="fas fa-sync-alt"></i></button>
+            <button id="themeToggleBtn" class="btn-icon" title="切换明暗主题" aria-label="切换明暗主题"><i class="fas fa-moon"></i></button>
+            <button id="refreshAllBtn" class="btn-icon" title="刷新全部" aria-label="刷新全部"><i class="fas fa-sync-alt"></i></button>
         </div>
     </header>
 
@@ -262,10 +264,12 @@
         </div>
     </div>
 
-    <script src="/js/version.js"></script>
-    <script src="/js/modal.js"></script>
-    <script src="/js/theme.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/echarts@6/dist/echarts.min.js"></script>
-    <script src="admin.js"></script>
+    <!-- P2-5：底部脚本统一 defer（保持顺序、不阻塞首帧；ECharts 解析耗时要等首屏绘制之后再占主线程） -->
+    <script src="/js/version.js" defer></script>
+    <script src="/js/modal.js" defer></script>
+    <script src="/js/theme.js" defer></script>
+    <!-- 图表库改为本地自托管（P3：jsdelivr 在部分网络会被重置；本地文件走 self 源，也不再受 CSP 外链限制） -->
+    <script src="/js/vendor/echarts.min.js" defer></script>
+    <script src="admin.js" defer></script>
 </body>
 </html>

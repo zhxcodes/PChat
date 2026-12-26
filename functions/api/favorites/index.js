@@ -20,13 +20,14 @@ export async function onRequestGet({ request, env, data }) {
   const contact = (url.searchParams.get('contact') || '').slice(0, LIMITS.contact);
   if (!contact) return json({ error: '缺少 contact 参数' }, 400);
 
+  // 安全修复（P0-2）：JOIN 必须带用户维度，否则收藏一条他人 message_id 就能读回原文
   const rows = await env.DB.prepare(
     `SELECT f.id, f.message_id, f.note, f.created_at, h.content, h.role
      FROM favorites f
-     LEFT JOIN chat_history h ON h.id = f.message_id
+     LEFT JOIN chat_history h ON h.id = f.message_id AND h.user_id = ?
      WHERE f.user_id = ? AND f.contact_id = ?
      ORDER BY f.id DESC LIMIT 200`
-  ).bind(userId, contact).all();
+  ).bind(userId, userId, contact).all();
 
   return json({ favorites: rows.results || [] });
 }
@@ -49,6 +50,13 @@ export async function onRequestPost({ request, env, data }) {
   const note = body.note === undefined ? null : String(body.note).slice(0, MAX_NOTE);
   if (!contact) return json({ error: '缺少 contact 参数' }, 400);
   if (!Number.isInteger(messageId) || messageId <= 0) return json({ error: '缺少 message_id' }, 400);
+
+  // 安全修复（P0-2）：收藏前校验 message_id 确实属于当前用户 + 当前联系人，
+  // 否则任意用户猜一个自增 id 就能建立指向他人消息的收藏记录
+  const owned = await env.DB.prepare(
+    'SELECT 1 AS ok FROM chat_history WHERE id = ? AND user_id = ? AND contact_id = ?'
+  ).bind(messageId, userId, contact).first();
+  if (!owned) return json({ error: '消息不存在' }, 404);
 
   const dup = await env.DB.prepare(
     'SELECT id FROM favorites WHERE user_id = ? AND contact_id = ? AND message_id = ?'

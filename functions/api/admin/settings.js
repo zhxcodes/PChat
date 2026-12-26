@@ -41,13 +41,32 @@ const WRITABLE_SETTINGS = new Set([
   'search_enabled',
   'export_enabled',
   'import_enabled',
+  // 配额类（安全修复 P1-9）：此前只写在默认值里、全代码未执行且管理端改不了，是假开关。
+  // 现在注册路径执行 max_users，AI 用量路径执行 daily_token_limit，并允许在这里调整。
+  'max_users',
+  'daily_token_limit',
 ]);
+
+// 数值型配额项：取值 0 ~ 上限，0 表示不限制
+const NUMERIC_SETTINGS = {
+  max_users: 1000000,
+  daily_token_limit: 100000000,
+};
 
 function normalizeSwitchValue(value) {
   if (typeof value === 'boolean') return value ? '1' : '0';
   const s = String(value === null || value === undefined ? '' : value).trim();
   if (s === '1' || s === '0') return s;
   return null;
+}
+
+// 数值型配置归一化：接受数字或纯数字字符串，非法 / 超范围返回 null
+function normalizeNumberValue(value, max) {
+  const s = String(value === null || value === undefined ? '' : value).trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < 0 || n > max) return null;
+  return String(n);
 }
 
 export async function onRequestGet({ env, data }) {
@@ -84,6 +103,14 @@ export async function onRequestPut({ request, env, data }) {
     if (!WRITABLE_SETTINGS.has(key)) {
       return json({ error: `不支持的配置项：${key}` }, 400);
     }
+    if (Object.prototype.hasOwnProperty.call(NUMERIC_SETTINGS, key)) {
+      const value = normalizeNumberValue(rawValue, NUMERIC_SETTINGS[key]);
+      if (value === null) {
+        return json({ error: `配置项 ${key} 必须是不小于 0 的整数（0 表示不限制）` }, 400);
+      }
+      updates[key] = value;
+      continue;
+    }
     const value = normalizeSwitchValue(rawValue);
     if (value === null) {
       return json({ error: `配置项 ${key} 的值只能是 '1' 或 '0'` }, 400);
@@ -103,7 +130,7 @@ export async function onRequestPut({ request, env, data }) {
       adminId: data.userId,
       action: 'settings.update',
       target: keys.map((key) => `${key}=${updates[key]}`).join(',').slice(0, 500),
-      ip: getClientIp(request),
+      ip: getClientIp(request, env),
     });
     return json({ success: true, updated });
   } catch (err) {

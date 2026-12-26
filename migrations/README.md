@@ -53,16 +53,18 @@ YYYYMMDDHHMMSS_描述.sql
 
 ## 老库怎么办
 
-0.10 之前的老库需要先补齐历史结构（`ALTER TABLE` 增量，不可重复执行）。
-这些历史脚本不随本上传集发布（维护者本地保留）；普通 fork 用户不需要它们 ——
-全新数据库由基线一次建出完整结构。已经是 0.10+ 的库直接跑迁移即可，
-基线对它是空操作，只会补上账本记录。
+`legacy/` 里是 0.10 之前的历史增量（`ALTER TABLE`，不可重复执行），
+它们是在 `d1_migrations` 出现之前手工执行的，所以没有账本记录。处理方式：
+
+- 已经是 0.10+ 的库：直接跑迁移即可，基线对它是空操作，只会补上账本记录；
+- 更早的库（连 `users.role` 都没有）：先手工执行 `legacy/001`、`legacy/002`，
+  再跑一次迁移。详见 `legacy/README.md`。
 
 ## 排障
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `duplicate column name: xxx` | 在已有新列的库上重复执行了非幂等迁移 | 不要再跑；查 `d1_migrations` 确认记录 |
+| `duplicate column name: xxx` | 在已有新列的库上又跑了 `legacy/*` 或非幂等迁移 | 不要再跑；查 `d1_migrations` 确认记录 |
 | `no such table: d1_migrations` | 从没跑过 `migrations apply` | 跑一次迁移即可，Wrangler 会自动建表 |
 | Actions 日志里没有迁移步骤 | 未配置 Secret `D1_DATABASE_ID`（首次部署会跳过） | 按 https://bypc.us.ci/docs/database 补齐 Secret 后重跑 |
 | 迁移成功但登录 500 | 库连错了 / Pages 的 `DB` 绑定指向另一个库 | 对比 `d1_migrations` 与实际绑定库的 ID |

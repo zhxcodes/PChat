@@ -77,23 +77,52 @@ const chatSubheader = document.getElementById('chat-subheader');
 const modeSelector = document.getElementById('mode-selector');
 const SYNC_COOLDOWN = 60 * 1000; // 1分钟冷却
 // ======================== 加载动画工具函数 ========================
+// 修复（P2-7）：原先把按钮原文存进 data-original-text 属性，// 文本里一旦含引号就会破坏属性值，恢复时内容错乱。
+// 改用 WeakMap 保存在内存里，DOM 上不再留任何原文副本。
+const loadingOriginalHtml = new WeakMap();
+
 function showLoading(element, text = '加载中') {
     if (!element) return;
-    const originalText = element.innerHTML;
-    element.setAttribute('data-original-text', originalText);
+    // 只记录第一次的原文，避免重复调用把 spinner 的 HTML 存成"原文"
+    if (!loadingOriginalHtml.has(element)) {
+        loadingOriginalHtml.set(element, element.innerHTML);
+    }
     element.disabled = true;
     element.innerHTML = `<i class="fas fa-spinner fa-spin"></i> ${text}`;
 }
 
 function hideLoading(element) {
     if (!element) return;
-    const originalText = element.getAttribute('data-original-text');
-    if (originalText !== null) {
-        element.innerHTML = originalText;
-        element.removeAttribute('data-original-text');
+    if (loadingOriginalHtml.has(element)) {
+        element.innerHTML = loadingOriginalHtml.get(element);
+        loadingOriginalHtml.delete(element);
     }
     element.disabled = false;
 }
+
+// ======================== 扩展钩子（P2-11） ========================
+// 增强模块（enhance.js）此前靠「覆盖 window 上的同名全局函数」挂接逻辑，
+// 行为取决于脚本加载顺序，重名时谁后加载谁生效，很难排查。
+// 这里提供显式钩子：app.js 在关键节点 emit，enhance.js 只 register，不再改全局函数。
+window.PChat = window.PChat || {};
+(function (ns) {
+    const listeners = Object.create(null);
+    ns.hooks = {
+        register(name, fn) {
+            if (typeof fn !== 'function') return null;
+            (listeners[name] || (listeners[name] = [])).push(fn);
+            return fn;
+        },
+        emit(name, ...args) {
+            const list = listeners[name];
+            if (!list || list.length === 0) return;
+            for (const fn of list) {
+                // 单个钩子出错不影响主流程
+                try { fn(...args); } catch (e) { console.debug('[hook] ' + name + ' 执行失败:', e); }
+            }
+        },
+    };
+})(window.PChat);
 
 // ======================== 辅助函数 ========================
 // 注：escapeHtml 由 modal.js 提供（先加载），此处不再重复定义
@@ -193,6 +222,86 @@ function resetMessageRenderState() {
     historyPage = 1;
     historyTotalPages = 1;
     loadingEarlier = false;
+    disconnectLazyObserver();
+}
+
+// ======================== 离屏消息懒渲染（1.1.0） ========================
+// 长会话里远离视口的历史消息不再参与样式计算 / 布局 / 绘制（content-visibility:auto），
+// 滚到附近再恢复：IntersectionObserver 在「离开视口 900px 之外」加 .msg-lazy，
+// 回到 900px 内立刻摘掉 —— 正常阅读感觉不到切换。
+// 不用 contain-intrinsic-size 的 auto 关键字：首屏一次性插入几十条时，部分浏览器还没
+// 记录「上次高度」，第一次跳过会把高度塌成兜底值、滚动高度就跳了。所以离开那一刻
+// 主动量一次真实高度写进 --msg-cv-h（IO 回调本来就在布局之后，读它不额外触发布局），
+// 跳过期间用这个精确高度占位，scrollHeight 保持不变。
+// 注意量的是【内容盒】高度：contain-intrinsic-size 只决定内容区大小，元素自身还有
+// padding / border 会再加一次 —— 直接存 getBoundingClientRect 的高度会让每条被跳过的
+// 消息凭空高出一个内边距（实测 120 条多出 1.5k px），所以先扣掉 padding+border。
+// 降级：不支持 content-visibility 或 IntersectionObserver 的浏览器不装观察器，行为与旧版一致。
+const LAZY_MARGIN_PX = 900;
+let lazyMsgObserver = null;
+let lazyObserverUnsupported = false;
+
+function supportsLazyRendering() {
+    if (lazyObserverUnsupported) return false;
+    if (typeof IntersectionObserver !== 'function') { lazyObserverUnsupported = true; return false; }
+    try {
+        if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function'
+            || !CSS.supports('content-visibility', 'auto')) {
+            lazyObserverUnsupported = true;
+            return false;
+        }
+    } catch (e) { lazyObserverUnsupported = true; return false; }
+    return true;
+}
+
+// 量出消息元素的内容盒高度并更新 --msg-cv-h 占位值（P2-1：追加表情条等改变高度后也要刷新）。
+// 返回测到的高度（<=0 表示不可测，不写占位）。
+function updateLazyHeight(el) {
+    if (!el) return 0;
+    const cs = getComputedStyle(el);
+    const padBorder = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+        + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    const h = Math.round(el.getBoundingClientRect().height - padBorder);
+    if (h > 0) el.style.setProperty('--msg-cv-h', h + 'px');
+    return h;
+}
+
+// 供表情反应等模块在改变消息高度后调用（features.js renderReactionsOn）
+function refreshLazyHeight(el) {
+    if (!el) return;
+    updateLazyHeight(el);
+}
+
+function ensureLazyObserver() {
+    if (lazyMsgObserver) return lazyMsgObserver;
+    if (!supportsLazyRendering()) return null;
+    lazyMsgObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+            const el = entry.target;
+            if (entry.isIntersecting) {
+                el.classList.remove('msg-lazy');
+                continue;
+            }
+            // 远离视口：先记录当前内容盒高度，再交给浏览器跳过渲染
+            if (updateLazyHeight(el) > 0) {
+                el.classList.add('msg-lazy');
+            }
+        }
+    }, { rootMargin: `${LAZY_MARGIN_PX}px 0px ${LAZY_MARGIN_PX}px 0px`, threshold: 0 });
+    return lazyMsgObserver;
+}
+
+function observeMessageLazy(el) {
+    if (!el || el.classList.contains('system')) return;
+    const io = ensureLazyObserver();
+    if (io) io.observe(el);
+}
+
+function disconnectLazyObserver() {
+    if (lazyMsgObserver) {
+        lazyMsgObserver.disconnect();
+        lazyMsgObserver = null;
+    }
 }
 
 // 内容序列键：忽略 id/时间戳（客户端缓存与服务端对同一消息的 id/时间戳不同，
@@ -275,7 +384,13 @@ function capDomMessages() {
     const prevTop = chatBox.scrollTop;
     const prevHeight = chatBox.scrollHeight;
     while (chatBox.children.length > MAX_DOM_MESSAGES) {
-        chatBox.removeChild(chatBox.firstChild);
+        const removed = chatBox.removeChild(chatBox.firstChild);
+        if (lazyMsgObserver) lazyMsgObserver.unobserve(removed);
+        // P2-1：DOM 节点被裁掉后同步移除去重记录，否则滚回顶部加载更早历史时
+        // 这些消息会被误判为「已渲染」而不再插入。
+        const removedKey = (removed && removed.dataset && removed.dataset.msgKey)
+            || (removed && removed.dataset && removed.dataset.id ? String(removed.dataset.id) : '');
+        if (removedKey) renderedMsgKeys.delete(removedKey);
     }
     // 从顶部移除节点会让内容整体上移：按移除的高度把 scrollTop 同步下移（等于「视口内容不动」），
     // 否则正在看的内容会突然上跳
@@ -288,6 +403,9 @@ function renderMessages(messages, resolveSender) {
     if (!messages || messages.length === 0) return;
     const view = buildVersionView(messages);
     const elById = new Map();
+    // P3-5：先全部构建到 DocumentFragment，最后一次性插入。
+    // 逐条 appendChild 会让浏览器每加一条就重排一次，切换联系人时表现为滚动抖动。
+    const frag = document.createDocumentFragment();
 
     for (const msg of messages) {
         const key = msgKey(msg);
@@ -308,10 +426,15 @@ function renderMessages(messages, resolveSender) {
             kind: msg.kind, // 导演词行 → 特别气泡
         }, senderName, labelText);
         if (!visible) el.classList.add('ai-version-hidden');
+        el.dataset.msgKey = key; // 供 capDomMessages 裁节点时同步清 renderedMsgKeys（P2-1）
         elById.set(msg.id !== undefined ? String(msg.id) : `${msg.content}|${msg.timestamp}`, el);
-        chatBox.appendChild(el);
+        frag.appendChild(el);
+        observeMessageLazy(el);
         renderedMessageCount++;
     }
+
+    // 一次性插入（单次重排）；版本组要在元素进入文档后再挂按钮
+    if (frag.childNodes.length > 0) chatBox.appendChild(frag);
 
     // 组装版本组（连续 assistant）并挂切换按钮
     versionGroups = [];
@@ -338,10 +461,54 @@ function renderMessages(messages, resolveSender) {
     capDomMessages();
 }
 
+// ======================== 本地头像（P2-4） ========================
+// 原先无头像用户会请求第三方头像服务（URL 里带用户名），既泄露用户名也受外部服务影响。
+// 改为在本地拼一个 SVG data URI（首字母 + 纯色底），零网络请求；CSP img-src 已允许 data:。
+function localAvatarDataUri(name, opts) {
+    const raw = String(name === null || name === undefined ? '' : name).trim();
+    const first = (Array.from(raw)[0] || '?').toUpperCase();
+    const bg = (opts && opts.bg) || '#555555';
+    const size = (opts && opts.size) || 64;
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size
+        + '" viewBox="0 0 ' + size + ' ' + size + '"><rect width="100%" height="100%" fill="' + bg
+        + '"/><text x="50%" y="50%" dy=".35em" text-anchor="middle" fill="#ffffff"'
+        + ' font-family="system-ui,-apple-system,Segoe UI,Microsoft YaHei,sans-serif" font-size="'
+        + Math.round(size * 0.45) + '">' + first + '</text></svg>';
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
 // ========== 消息渲染 ==========
-// Markdown 渲染结果缓存（LRU 上限 500 条），避免同一内容反复 marked.parse
+// Markdown 渲染结果缓存：LRU 上限 500 条 + 10 分钟 TTL（P3-4）。
+// 原实现只有条数上限、永不过期，长会话里内容越攒越多，内存只增不减。
 const markdownCache = new Map();
 const MARKDOWN_CACHE_MAX = 500;
+const MARKDOWN_CACHE_TTL = 10 * 60 * 1000; // 10 分钟
+
+function getMarkdownCache(key) {
+    const hit = markdownCache.get(key);
+    if (!hit) return null;
+    if (Date.now() - hit.t > MARKDOWN_CACHE_TTL) {
+        markdownCache.delete(key);
+        return null;
+    }
+    return hit.html;
+}
+
+function setMarkdownCache(key, html) {
+    if (markdownCache.size >= MARKDOWN_CACHE_MAX) {
+        // 先清过期项，再按插入顺序淘汰最旧的一条
+        const now = Date.now();
+        for (const [k, v] of markdownCache) {
+            if (now - v.t > MARKDOWN_CACHE_TTL) markdownCache.delete(k);
+        }
+        while (markdownCache.size >= MARKDOWN_CACHE_MAX) {
+            const oldest = markdownCache.keys().next().value;
+            if (oldest === undefined) break;
+            markdownCache.delete(oldest);
+        }
+    }
+    markdownCache.set(key, { html, t: Date.now() });
+}
 
 // ===== Markdown 自定义渲染：**文字** / *文字* 不加粗不加斜，统一蓝色高亮 =====
 let markdownRendererInstalled = false;
@@ -425,7 +592,8 @@ function renderMarkdown(content) {
         if (actionHtml !== null) return actionHtml;
     }
     const key = String(content);
-    if (markdownCache.has(key)) return markdownCache.get(key);
+    const cachedHtml = getMarkdownCache(key);
+    if (cachedHtml !== null) return cachedHtml;
 
     // 渲染前确保自定义渲染器已安装（marked 为 defer 加载，首次渲染时已就绪）
     installMarkdownBoldHighlight();
@@ -448,14 +616,9 @@ function renderMarkdown(content) {
         html = escapeHtml(content);
     }
 
-    if (markdownCache.size >= MARKDOWN_CACHE_MAX) {
-        const oldest = markdownCache.keys().next().value;
-        markdownCache.delete(oldest);
-    }
-    markdownCache.set(key, html);
+    setMarkdownCache(key, html);
     return html;
 }
-
 // 构造消息 DOM（微信式：时间标签[可选，嵌入元素内，随版本切换正确移动] + 头像 + 气泡）
 // 消息 id → 原始文本（引用预览用，第 21 项）
 const messageTextById = new Map();
@@ -525,7 +688,7 @@ function buildMessageElement(msg, senderName = null, labelText = null) {
     } else if (isCurrent) {
         const img = document.createElement('img');
         const uname = (currentUser && currentUser.username) || 'U';
-        img.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(uname)}&background=555&color=fff&size=64`;
+        img.src = localAvatarDataUri(uname, { bg: '#555555', size: 64 });
         img.alt = '';
         img.loading = 'lazy';
         avatar.appendChild(img);
@@ -587,9 +750,16 @@ function buildMessageElement(msg, senderName = null, labelText = null) {
 }
 
 function renderMessage(msg, senderName = null) {
+    if (!msg) return null;
+    // 去重（P0-2）：SSE 重连 / 短轮询 / 长轮询可能重复投递同一条消息，按 msgKey 跳过已渲染的
+    const key = msgKey(msg);
+    if (renderedMsgKeys.has(key)) return null;
+    renderedMsgKeys.add(key);
     const labelText = timeLabelFor(msg.created_at || msg.timestamp);
     const div = buildMessageElement(msg, senderName, labelText);
+    div.dataset.msgKey = key;
     chatBox.appendChild(div);
+    observeMessageLazy(div);
     scrollToBottom();
     
     return div;
@@ -682,6 +852,8 @@ function updateAIMessage(element, content, isComplete = false) {
         element.dataset.isStreaming = 'false';
         const badge = element.querySelector('.streaming-badge');
         if (badge) badge.remove();
+        // 回复完成钩子（原 enhance.js 通过覆盖本函数实现自动朗读，现改为订阅）
+        window.PChat.hooks.emit('ai:reply-complete', content, element);
     }
     scrollToBottom();
 }
@@ -741,6 +913,8 @@ async function refreshContactsInBackground() {
 
 function renderContacts() {
     if (!contactsList) return;
+    // 渲染前钩子：增强模块在此对联系人排序（如置顶优先），不再覆盖本函数
+    window.PChat.hooks.emit('contacts:rendering', contacts);
     contactsList.innerHTML = '';
 
     if (contacts.length === 0) {
@@ -774,6 +948,9 @@ function renderContacts() {
     } else if (contacts.length > 0) {
         selectContact(contacts[0]);
     }
+
+    // 渲染后钩子：增强模块在此补装饰（如置顶图钉）
+    window.PChat.hooks.emit('contacts:rendered', contactsList);
 }
 
 // 通过 dataset 精确查找联系人元素（避免用 contact_id 拼接 CSS 选择器造成注入/误匹配）
@@ -825,7 +1002,9 @@ function selectContact(contact) {
     if (typeof loadReactions === 'function') loadReactions();
 
     // 清空聊天框
-    if (chatBox) chatBox.innerHTML = '';
+    // P3-5：replaceChildren 一次性摘除全部子节点（不触发 HTML 解析与逐条重排）
+    if (chatBox && typeof chatBox.replaceChildren === 'function') chatBox.replaceChildren();
+    else if (chatBox) chatBox.innerHTML = '';
     
     // 停止所有接收器
     stopAllReceivers();
@@ -1016,7 +1195,9 @@ async function loadMessagesForContact(contact) {
       renderedMsgKeys = new Set();
       renderedMessageCount = 0;
       renderedContentSeq = [];
-      if (chatBox) chatBox.innerHTML = '';
+      // P3-5：replaceChildren 一次性摘除全部子节点（不触发 HTML 解析与逐条重排）
+      if (chatBox && typeof chatBox.replaceChildren === 'function') chatBox.replaceChildren();
+      else if (chatBox) chatBox.innerHTML = '';
       if (serverMessages.length === 0) {
         const greeting = contact.contact_type === 'ai' ? '👋 开始与 AI 对话吧！' : '暂无消息，开始聊天吧';
         addSystemMessage(greeting);
@@ -1088,7 +1269,9 @@ async function loadEarlierHistory() {
           created_at: msgTime || new Date().toISOString(),
           id: msg.id || undefined,
         }, senderName, labelText);
+        el.dataset.msgKey = key; // 供 capDomMessages 裁节点时同步清 renderedMsgKeys（P2-1）
         frag.appendChild(el);
+        observeMessageLazy(el);
         renderedMessageCount++;
       }
 
@@ -1112,8 +1295,22 @@ async function loadEarlierHistory() {
 }
 
 // ======================== 消息接收模式控制 ========================
+// SSE 重连状态（P2-2）：认证失效时不再重连，只有网络类错误才指数退避且限次
+let sseRetryCount = 0;
+let sseRetryTimer = null;
+let sseModeSwitchTimer = null;
+// 会话代次（P1-1）：每次发起换票 / 停用接收器都自增；await 期间代次变化说明用户已切联系人、
+// 切接收模式或登出，旧请求必须作废，不能再用旧上下文创建 EventSource。
+let sseGeneration = 0;
+const SSE_MAX_RETRY = 5;
+const LONG_POLL_GAP_MS = 1000;   // 长轮询：收到响应后的最小间隔（P2-4）
+
 function stopAllReceivers() {
+    sseGeneration += 1;
     if (eventSource) { eventSource.close(); eventSource = null; }
+    if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null; }
+    if (sseModeSwitchTimer) { clearTimeout(sseModeSwitchTimer); sseModeSwitchTimer = null; }
+    sseRetryCount = 0;
     if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
     if (longPollActive) longPollActive = false;
     if (aiStreamReader) { 
@@ -1124,59 +1321,118 @@ function stopAllReceivers() {
     if (aiTypingTimer) { clearInterval(aiTypingTimer); aiTypingTimer = null; }
 }
 
-function startSSE() {
+async function startSSE() {
     if (!token) return;
     if (!currentContact || currentContact.contact_type === 'ai') return; // AI 用专用流
-    eventSource = new EventSource(`/api/messages/stream?token=${encodeURIComponent(token)}`);
+    const gen = ++sseGeneration;
+    if (eventSource) { eventSource.close(); eventSource = null; }
+
+    // 安全修复（P1-10）：长期会话 token 不再拼进 URL（会进访问日志 / Referer / 浏览器历史）。
+    // 先换一张 60 秒单用途票，票用完即废，即使泄漏也只影响一个连接。
+    let streamTicket = '';
+    try {
+        const res = await fetchWithAuth('/api/auth/stream-token');
+        const data = await res.json();
+        streamTicket = (data && data.token) || '';
+    } catch (err) {
+        if (gen !== sseGeneration) return; // 换票期间会话已变更（P1-1）
+        // 认证失效：fetchWithAuth 已提示并刷新页面，这里必须停止重连，避免重连风暴
+        if (err && (err.message === '未授权' || err.message === '未登录')) return;
+        scheduleSseReconnect(gen);
+        return;
+    }
+    // 换票是异步的（P1-1）：期间可能切了联系人、切了接收模式或登出，代次不一致就作废
+    if (gen !== sseGeneration || receiveMode !== 'sse' || !streamTicket) return;
+
+    eventSource = new EventSource(`/api/messages/stream?st=${encodeURIComponent(streamTicket)}`);
+    eventSource.onopen = () => { if (gen === sseGeneration) sseRetryCount = 0; };
     eventSource.onmessage = (e) => {
+        if (gen !== sseGeneration) return;
         const msg = JSON.parse(e.data);
-        // 只显示当前联系人的消息
-        if (msg.contact_id === currentContact?.contact_id || msg.username !== currentUser?.username) {
+        // 只显示当前联系人的消息（P0-2：原条件含 `|| username !== 自己` 会把其它联系人的消息也放进来）
+        if (currentContact && msg.contact_id === currentContact.contact_id) {
             renderMessage(msg);
         }
     };
     eventSource.onerror = () => {
+        if (gen !== sseGeneration) return; // 已被新连接/停用取代的旧实例，不再干扰状态
         if (eventSource) eventSource.close();
         eventSource = null;
-        setTimeout(() => { if (receiveMode === 'sse') startSSE(); }, 3000);
+        scheduleSseReconnect(gen);
     };
+}
+
+// 指数退避重连（最多 5 次）。服务端每 25 秒正常断开一次，onopen 会把计数清零。
+function scheduleSseReconnect(gen = sseGeneration) {
+    if (gen !== sseGeneration) return;
+    if (receiveMode !== 'sse') return;
+    if (sseRetryCount >= SSE_MAX_RETRY) {
+        if (statusSpan) statusSpan.textContent = '实时推送已断开，请刷新页面';
+        return;
+    }
+    const delay = Math.min(30000, 2000 * Math.pow(2, sseRetryCount));
+    sseRetryCount += 1;
+    if (sseRetryTimer) clearTimeout(sseRetryTimer);
+    sseRetryTimer = setTimeout(() => {
+        sseRetryTimer = null;
+        if (gen === sseGeneration && receiveMode === 'sse') startSSE();
+    }, delay);
 }
 
 function startShortPolling() {
     let lastTime = new Date().toISOString();
     pollInterval = setInterval(async () => {
+        if (document.hidden) return; // 页面不可见时不发请求
         try {
-            const res = await fetch(`/api/messages?since=${encodeURIComponent(lastTime)}`);
+            // 修复（P2-1）：必须带认证，否则中间件直接 401（切到短轮询就收不到消息）
+            const res = await fetchWithAuth(`/api/messages?since=${encodeURIComponent(lastTime)}`);
             const msgs = await res.json();
-            if (msgs.length) {
+            if (Array.isArray(msgs) && msgs.length) {
                 msgs.forEach(msg => {
-                    if (msg.contact_id === currentContact?.contact_id || msg.username !== currentUser?.username) {
+                    // P0-2：只显示当前联系人的消息（服务端按 user_id 推送所有联系人）
+                    if (currentContact && msg.contact_id === currentContact.contact_id) {
                         renderMessage(msg);
                     }
                 });
                 lastTime = msgs[msgs.length - 1].created_at;
             }
-        } catch (err) {}
+        } catch (err) {
+            if (err && (err.message === '未授权' || err.message === '未登录')) {
+                if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+            }
+        }
     }, 3000);
 }
 
 async function longPollLoop() {
     if (!longPollActive) return;
+    // 修复（P2-4）：页面隐藏时暂停，避免后台标签页持续读放大
+    if (document.hidden) {
+        setTimeout(longPollLoop, LONG_POLL_GAP_MS);
+        return;
+    }
     const lastMsg = document.querySelector('.message:last-child');
     const lastId = lastMsg ? parseInt(lastMsg.dataset.id) : 0;
     try {
-        const res = await fetch(`/api/messages/long-poll?lastId=${lastId}`);
+        const res = await fetchWithAuth(`/api/messages/long-poll?lastId=${lastId}`);
         const data = await res.json();
         if (data && !data.timeout && data.id) {
-            if (data.contact_id === currentContact?.contact_id || data.username !== currentUser?.username) {
+            // P0-2：长轮询同样只显示当前联系人
+            if (currentContact && data.contact_id === currentContact.contact_id) {
                 renderMessage(data);
             }
         }
     } catch (err) {
+        if (err && (err.message === '未授权' || err.message === '未登录')) {
+            longPollActive = false;
+            return;
+        }
         console.error('长轮询错误:', err);
     }
     if (longPollActive) {
-        setTimeout(longPollLoop, 500);
+        // 修复（P2-4）：服务端已做 25 秒长轮询，前端收到响应后再等至少 1 秒，
+        // 不再每 500ms 空转（原实现等于每秒两次额外请求）。
+        setTimeout(longPollLoop, LONG_POLL_GAP_MS);
     }
 }
 
@@ -1196,7 +1452,11 @@ function switchReceiveMode(mode) {
     receiveMode = mode;
     localStorage.setItem('receiveMode', mode);
     stopAllReceivers();
-    setTimeout(() => {
+    const gen = sseGeneration;
+    if (sseModeSwitchTimer) clearTimeout(sseModeSwitchTimer);
+    sseModeSwitchTimer = setTimeout(() => {
+        sseModeSwitchTimer = null;
+        if (gen !== sseGeneration) return; // 期间又切了联系人 / 模式（P1-1）
         if (mode === 'sse') startSSE();
         else if (mode === 'short') startShortPolling();
         else if (mode === 'long') startLongPolling();
@@ -1276,8 +1536,6 @@ async function sendMessage() {
             msgInput.style.height = 'auto';
         }
         clearDraft();   // 发送后清空草稿（第 27 项）
-        // Turnstile 令牌一次性，发送后重置（第 9 项）
-        //if (typeof resetTurnstile === 'function') resetTurnstile('turnstile-chat');
         if (directorInput) directorInput.value = '';
         // 引用只对本次发送生效
         if (typeof clearReplyTarget === 'function') clearReplyTarget();
@@ -1411,8 +1669,6 @@ async function sendAIMessage(content, options = {}) {
             director: director,
             reply_to: replyTarget && replyTarget.id ? replyTarget.id : undefined,
             regenerate_instruction: instruction || undefined,
-            // 第 9 项：Turnstile 令牌（未配置站点密钥时为空，后端自动跳过）
-            //turnstile_token: (typeof getTurnstileToken === 'function') ? getTurnstileToken('turnstile-chat') : '',
             continue: continueMode,
             regenerate: regenerateMode,
             provider: getProviderPayload()
@@ -1855,7 +2111,7 @@ function updateUserInfo() {
     if (!currentUser) return;
     if (usernameSpan) usernameSpan.textContent = currentUser.username;
     if (userStatusSpan) userStatusSpan.textContent = '在线';
-    const avatarUrl = currentUser.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(currentUser.username)}&background=random`;
+    const avatarUrl = currentUser.avatar || localAvatarDataUri(currentUser.username, { size: 64 });
     if (userAvatarImg) userAvatarImg.src = avatarUrl;
     if (profileUsernameInput) profileUsernameInput.value = currentUser.username;
     if (profileAvatarPathInput) profileAvatarPathInput.value = currentUser.avatar || '';
@@ -1867,7 +2123,7 @@ function updateUserInfo() {
     // 个人资料模态框顶部头像预览
     const preview = document.getElementById('profile-avatar-preview');
     if (preview) {
-        const fallback = `https://ui-avatars.com/api/?name=${encodeURIComponent(currentUser.username)}&background=555&color=fff&size=128`;
+        const fallback = localAvatarDataUri(currentUser.username, { bg: '#555555', size: 128 });
         setModalAvatar(preview, currentUser.avatar || fallback, 'fa-user');
     }
 }
@@ -2343,7 +2599,9 @@ async function forceSync() {
 
       // 重新渲染（手动强制同步：全量重绘一次，保持与服务器完全一致）
       resetMessageRenderState();
-      if (chatBox) chatBox.innerHTML = '';
+      // P3-5：replaceChildren 一次性摘除全部子节点（不触发 HTML 解析与逐条重排）
+      if (chatBox && typeof chatBox.replaceChildren === 'function') chatBox.replaceChildren();
+      else if (chatBox) chatBox.innerHTML = '';
       if (serverMessages.length === 0) {
         const greeting = currentContact.contact_type === 'ai' ? '👋 开始与 AI 对话吧！' : '暂无消息，开始聊天吧';
         addSystemMessage(greeting);
@@ -2399,6 +2657,9 @@ function showToast(message, type = 'info') {
 
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
+    // 1.0.3：toast 是主要反馈通道，声明为 live region，读屏会即时播报
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
     toast.textContent = message;
     document.body.appendChild(toast);
 
@@ -2546,10 +2807,10 @@ function initApp() {
     // 安全绑定
     if (profileBtn) {
         profileBtn.addEventListener('click', () => {
-            // 打开前刷新顶部头像预览（含 ui-avatars 兜底）
+            // 打开前刷新顶部头像预览（含本地首字母头像兜底）
             const preview = document.getElementById('profile-avatar-preview');
             if (preview && currentUser) {
-                const fallback = `https://ui-avatars.com/api/?name=${encodeURIComponent(currentUser.username)}&background=555&color=fff&size=128`;
+                const fallback = localAvatarDataUri(currentUser.username, { bg: '#555555', size: 128 });
                 setModalAvatar(preview, currentUser.avatar || fallback, 'fa-user');
             }
             showModal(profileModal);
@@ -2573,7 +2834,7 @@ function initApp() {
             if (v) {
                 setModalAvatar(preview, v, 'fa-user');
             } else {
-                const fallback = `https://ui-avatars.com/api/?name=${encodeURIComponent(currentUser.username)}&background=555&color=fff&size=128`;
+                const fallback = localAvatarDataUri(currentUser.username, { bg: '#555555', size: 128 });
                 setModalAvatar(preview, fallback, 'fa-user');
             }
         });
@@ -2675,8 +2936,8 @@ function initApp() {
     // 隐藏加载页
     hideSplash();
 
-    // 第 9 项：配置了站点密钥时渲染聊天区的 Turnstile 组件
-    //if (typeof renderTurnstile === 'function') renderTurnstile('turnstile-chat');
+    // 注：聊天区不再渲染人机验证（见 functions/api/ai/stream.js 顶部说明）。
+    // 登录 / 注册入口的验证码不受影响，由各自的界面渲染。
 
     // ===== 键盘快捷键（第 32 项）=====
     document.addEventListener('keydown', (e) => {

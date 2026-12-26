@@ -118,7 +118,7 @@ export async function onRequestPost({ request, env }) {
     // Turnstile：与登录同口径（两把密钥都配置 + 运行级开关打开才校验）
     if (await isTurnstileActive(env, settings)) {
       const token = typeof body.turnstile_token === 'string' ? body.turnstile_token : '';
-      const tv = await verifyTurnstile(env, token, getClientIp(request));
+      const tv = await verifyTurnstile(env, token, getClientIp(request, env));
       if (!tv.ok) return json({ error: tv.error || '人机验证失败' }, 403);
     }
 
@@ -140,6 +140,17 @@ export async function onRequestPost({ request, env }) {
     // ---------- 4. 用户名占用检查 ----------
     const dup = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
     if (dup) return json({ error: '用户名已被占用' }, 409);
+
+    // ---------- 4.1 用户总数上限（安全修复 P1-9：max_users 此前是没人执行的假开关） ----------
+    // 0 = 不限制；这里只做「软上限」检查，并发注册的极小概率超出由下面的建号流程兜底。
+    const maxUsers = Number(settings.max_users);
+    if (Number.isFinite(maxUsers) && maxUsers > 0) {
+      const cnt = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+      const total = Number(cnt && cnt.n) || 0;
+      if (total >= maxUsers) {
+        return json({ error: '站点用户数已达上限，请联系管理员' }, 403);
+      }
+    }
 
     // ---------- 5. 建号（角色固定 user，状态 active） ----------
     const passwordHash = await createPBKDF2Hash(password);

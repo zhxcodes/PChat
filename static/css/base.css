@@ -550,21 +550,21 @@ html.theme-transition *::after {
 
 /* 登录页：容器 / 标题 / 表单 依次入场 */
 .auth-page {
-    animation: pageIn 0.5s cubic-bezier(0.22, 0.9, 0.32, 1.12) backwards;
+    animation: pageIn 0.5s var(--ease-spring) backwards;
 }
 .auth-header h1 {
-    animation: fadeUp 0.45s 0.08s ease backwards;
+    animation: fadeUp var(--dur-slow) 0.08s ease backwards;
 }
 .auth-header p {
-    animation: fadeUp 0.45s 0.16s ease backwards;
+    animation: fadeUp var(--dur-slow) 0.16s ease backwards;
 }
 .auth-content .form-group {
-    animation: fadeUp 0.45s ease backwards;
+    animation: fadeUp var(--dur-slow) ease backwards;
 }
 .auth-content .form-group:nth-of-type(1) { animation-delay: 0.22s; }
 .auth-content .form-group:nth-of-type(2) { animation-delay: 0.3s; }
 .auth-content .btn-primary {
-    animation: fadeUp 0.45s 0.38s ease backwards;
+    animation: fadeUp var(--dur-slow) 0.38s ease backwards;
 }
 
 /* 聊天界面切入 / 退出（登录 ↔ 退出切换时） */
@@ -606,7 +606,7 @@ html.theme-transition *::after {
 /* ---------- 聊天标题栏按钮（AI 设置 / 删除记录）浮现 ---------- */
 #chatAiSettingsBtn,
 #clearHistoryBtn {
-    animation: fadeIn 0.3s ease backwards;
+    animation: fadeIn var(--dur-base) ease backwards;
 }
 
 /* ---------- 右键菜单：关闭动画 ---------- */
@@ -1292,4 +1292,15 @@ html.theme-transition *::after {
   color: var(--text-secondary);
   padding: 14px 0;
   font-size: 0.8rem;
+}
+
+/* ---------- 1.0.3：跟随系统「减少透明度」 ----------
+   毛玻璃会让下方内容参与混合，视觉上更糊；系统开启减少透明时统一退化为纯色底。 */
+@media (prefers-reduced-transparency: reduce) {
+  *,
+  *::before,
+  *::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
 }

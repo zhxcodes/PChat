@@ -247,30 +247,81 @@ export async function onRequestPost({ request, env, data }) {
       }
     }
 
-    let replaced = false;
-    if (mode === 'replace') {
-      await env.DB.prepare(
-        'DELETE FROM chat_history WHERE user_id = ? AND contact_id = ?'
-      ).bind(userId, contactId).run();
-      replaced = true;
-    }
+    // 安全修复（P1-7）：replace 模式不再「先 DELETE 再分批 INSERT」。
+    // 原实现中途失败会丢光原对话，且不清理 favorites / reactions / message_edits 的悬空引用。
+    // 新顺序：先记下旧数据的 id 边界 → 插入全部新数据 → 用一个 batch 原子地清理旧数据
+    // （连同关联表），任一步失败都回滚本次插入，恢复到导入前状态。
+    // 注意：merge 模式也要记边界 —— 回滚只能删「本次新增的 id」，不能误删已有历史。
+    const maxRow = await env.DB.prepare(
+      'SELECT COALESCE(MAX(id), 0) AS max_id FROM chat_history WHERE user_id = ? AND contact_id = ?'
+    ).bind(userId, contactId).first();
+    const beforeMaxId = Number(maxRow && maxRow.max_id) || 0;
+
+    // 回滚：清掉本次插入的行（以及本次为「新角色」创建的联系人），原历史保持不动
+    const rollbackInserted = async () => {
+      try {
+        const stmts = [
+          env.DB.prepare(
+            'DELETE FROM chat_history WHERE user_id = ? AND contact_id = ? AND id > ?'
+          ).bind(userId, contactId, beforeMaxId),
+        ];
+        if (contactCreated) {
+          stmts.push(env.DB.prepare(
+            'DELETE FROM contacts WHERE user_id = ? AND contact_id = ?'
+          ).bind(userId, contactId));
+        }
+        await env.DB.batch(stmts);
+      } catch (e) {
+        console.error('导入回滚失败（需人工检查）:', e && e.message);
+      }
+    };
 
     let imported = 0;
     let maxRowId = 0;
-    for (let i = 0; i < sorted.length; i += INSERT_CHUNK) {
-      const chunk = sorted.slice(i, i + INSERT_CHUNK);
-      const stmts = chunk.map((m) =>
-        env.DB.prepare(
-          `INSERT INTO chat_history (user_id, contact_id, role, content, kind, created_at)
-           VALUES (?, ?, ?, ?, 'normal', ?)`
-        ).bind(userId, contactId, m.role, m.content, m.createdAt)
-      );
-      const res = await env.DB.batch(stmts);
-      imported += res.length;
-      for (const r of res) {
-        const id = Number(r?.meta?.last_row_id) || 0;
-        if (id > maxRowId) maxRowId = id;
+    let replaced = false;
+    try {
+      for (let i = 0; i < sorted.length; i += INSERT_CHUNK) {
+        const chunk = sorted.slice(i, i + INSERT_CHUNK);
+        const stmts = chunk.map((m) =>
+          env.DB.prepare(
+            `INSERT INTO chat_history (user_id, contact_id, role, content, kind, created_at)
+             VALUES (?, ?, ?, ?, 'normal', ?)`
+          ).bind(userId, contactId, m.role, m.content, m.createdAt)
+        );
+        const res = await env.DB.batch(stmts);
+        imported += res.length;
+        for (const r of res) {
+          const id = Number(r?.meta?.last_row_id) || 0;
+          if (id > maxRowId) maxRowId = id;
+        }
       }
+    } catch (e) {
+      await rollbackInserted();
+      throw e;
+    }
+
+    if (mode === 'replace') {
+      if (beforeMaxId > 0) {
+        // 单次 batch = 单事务：关联表清理由内到外，最后才删 chat_history 本体
+        const oldIds = 'SELECT id FROM chat_history WHERE user_id = ? AND contact_id = ? AND id <= ?';
+        try {
+          await env.DB.batch([
+            env.DB.prepare(`DELETE FROM favorites WHERE user_id = ? AND message_id IN (${oldIds})`)
+              .bind(userId, userId, contactId, beforeMaxId),
+            env.DB.prepare(`DELETE FROM reactions WHERE user_id = ? AND message_id IN (${oldIds})`)
+              .bind(userId, userId, contactId, beforeMaxId),
+            env.DB.prepare(`DELETE FROM message_edits WHERE message_id IN (${oldIds})`)
+              .bind(userId, contactId, beforeMaxId),
+            env.DB.prepare('DELETE FROM chat_history WHERE user_id = ? AND contact_id = ? AND id <= ?')
+              .bind(userId, contactId, beforeMaxId),
+          ]);
+        } catch (e) {
+          // 旧数据没删成 → 把新插入的也撤掉，保持导入前状态
+          await rollbackInserted();
+          throw e;
+        }
+      }
+      replaced = true;
     }
 
     // ---------- 5. 失效热缓存 + 推进记忆提取进度 ----------

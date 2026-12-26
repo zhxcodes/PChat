@@ -15,7 +15,7 @@
               transform var(--transition-base);
 }
 .header {
-  backdrop-filter: blur(8px);
+  backdrop-filter: var(--blur-8);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -50,7 +50,7 @@
   gap: 10px;
 }
 .user-actions button {
-  backdrop-filter: blur(4px);
+  backdrop-filter: var(--blur-4);
   cursor: pointer;
   transition: background-color var(--transition-fast),
               border-color var(--transition-fast),
@@ -86,7 +86,7 @@
   justify-content: flex-start;
 }
 .message.received .message-text {
-  backdrop-filter: blur(8px);
+  backdrop-filter: var(--blur-8);
   border-radius: var(--border-radius-md) var(--border-radius-md) var(--border-radius-md) 5px;
 }
 
@@ -102,12 +102,12 @@
   justify-content: flex-end;
 }
 .message.system .message-text {
-  backdrop-filter: blur(4px);
+  backdrop-filter: var(--blur-4);
   text-align: center;
 }
 
 #msgInput {
-  backdrop-filter: blur(4px);
+  backdrop-filter: var(--blur-4);
   font-size: 0.95rem;
   outline: none;
   transition: background-color var(--transition-fast),
@@ -144,7 +144,7 @@
   bottom: 24px;
   right: 24px;
   background: var(--card-bg);
-  backdrop-filter: blur(20px);
+  backdrop-filter: var(--blur-20);
   border-radius: 48px;
   padding: 8px 16px;
   display: flex;
@@ -183,7 +183,7 @@
               box-shadow var(--transition-fast),
               opacity var(--transition-fast),
               transform var(--transition-fast);
-  backdrop-filter: blur(2px);
+  backdrop-filter: var(--blur-2);
 }
 .mode-btn.active {
   background: var(--primary-gradient);
@@ -199,7 +199,7 @@
   top: 20px;
   right: 20px;
   background: var(--card-bg);
-  backdrop-filter: blur(20px);
+  backdrop-filter: var(--blur-20);
   border-radius: 48px;
   padding: 6px 12px;
   display: flex;
@@ -312,7 +312,7 @@
 .sidebar {
     width: 280px;
     min-width: 200px;
-    backdrop-filter: blur(8px);
+    backdrop-filter: var(--blur-8);
     display: flex;
     flex-direction: column;
 }
@@ -353,7 +353,7 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    backdrop-filter: blur(4px);
+    backdrop-filter: var(--blur-4);
 }
 .chat-header h2 {
     margin: 0;
@@ -372,7 +372,7 @@
 .input-area {
     display: flex;
     align-items: center;
-    backdrop-filter: blur(4px);
+    backdrop-filter: var(--blur-4);
 }
 
 .input-area #msgInput {
@@ -472,7 +472,7 @@
         height: 100vh;
         z-index: 200;
         transform: translateX(-100%);
-        transition: transform 0.3s cubic-bezier(0.2, 0.9, 0.4, 1);
+        transition: transform 0.3s var(--ease-out-soft);
         border-radius: 0;
         box-shadow: 0 0 40px rgba(0,0,0,0.3);
 }
@@ -1575,19 +1575,19 @@
     transform: translateY(10px);
     pointer-events: none;
 }
-.message.received { animation: msgInLeft 0.3s cubic-bezier(0.2, 0.9, 0.3, 1) both; }
-.message.sent     { animation: msgInRight 0.3s cubic-bezier(0.2, 0.9, 0.3, 1) both; }
-.message.system   { animation: msgFade 0.3s ease both; }
-.msg-time-label   { animation: msgFade 0.3s ease both; }
+.message.received { animation: msgInLeft var(--dur-base) var(--ease-standard) both; }
+.message.sent     { animation: msgInRight var(--dur-base) var(--ease-standard) both; }
+.message.system   { animation: msgFade var(--dur-base) ease both; }
+.msg-time-label   { animation: msgFade var(--dur-base) ease both; }
 .send-failed-row {
-    animation: msgFade 0.3s ease both;
+    animation: msgFade var(--dur-base) ease both;
 }
 .message.send-failed .msg-bubble {
     border: 1px solid rgba(192, 57, 43, 0.5);
     box-shadow: 0 0 0 1px rgba(192, 57, 43, 0.12);
 }
 .ai-edit-input {
-    animation: fadeUp 0.2s ease both;
+    animation: fadeUp var(--dur-fast) ease both;
 }
 .contact-item {
     position: relative;
@@ -1701,7 +1701,7 @@
     background: var(--input-bg);
     border: 1px dashed var(--border-color);
     border-radius: 10px;
-    animation: fadeUp 0.2s ease both;
+    animation: fadeUp var(--dur-fast) ease both;
 }
 .director-box .director-label {
     font-size: 0.72rem;
@@ -1717,7 +1717,7 @@
     display: flex;
     justify-content: center;
     margin-bottom: 4px;
-    animation: msgFade 0.3s ease both;
+    animation: msgFade var(--dur-base) ease both;
 }
 .msg-director {
     display: inline-flex;
@@ -1768,7 +1768,7 @@
     background: var(--input-bg);
     border-left: 3px solid var(--text-tertiary);
     border-radius: 8px;
-    animation: fadeUp 0.2s ease both;
+    animation: fadeUp var(--dur-fast) ease both;
 }
 .quote-box .quote-label {
     font-size: 0.72rem;
@@ -1900,6 +1900,13 @@
     line-height: 1.6;
     color: var(--text-primary);
     word-break: break-word;
+}
+/* 搜索命中高亮（P2-8）：用半透明底色，深浅主题都保持可读 */
+.search-item-text mark {
+    background: rgba(224, 168, 0, 0.28);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
 }
 .message.msg-highlight .msg-bubble {
     animation: msgHighlight 2s ease;
@@ -2150,8 +2157,8 @@
   inset: 0;
   z-index: 20000;
   background: rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: var(--blur-6);
+  -webkit-backdrop-filter: var(--blur-6);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -2170,7 +2177,7 @@
   box-shadow: var(--shadow-lg);
   overflow: hidden;
   transform: translateY(-10px) scale(0.985);
-  transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+  transition: transform 0.18s var(--ease-standard);
   display: flex;
   flex-direction: column;
   max-height: 68vh;
@@ -2364,7 +2371,7 @@
   min-height: 2px;
   border-radius: 3px 3px 0 0;
   background: var(--primary-gradient);
-  transition: height 0.4s cubic-bezier(0.2, 0.9, 0.3, 1);
+  transition: height 0.4s var(--ease-standard);
   opacity: 0.85;
 }
 .enh-bar.zero {
@@ -2578,10 +2585,10 @@
   animation: enhMsgFadeIn 0.22s ease-out;
 }
 [data-anim="slide"] .message.received {
-  animation: enhMsgSlideLeft 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
+  animation: enhMsgSlideLeft var(--dur-mid) var(--ease-standard);
 }
 [data-anim="slide"] .message.sent {
-  animation: enhMsgSlideRight 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
+  animation: enhMsgSlideRight var(--dur-mid) var(--ease-standard);
 }
 [data-anim="none"] .message,
 [data-anim="none"] .contact-item {
@@ -2593,6 +2600,13 @@
   animation-duration: 0s;
   animation-iteration-count: 1;
   transition-duration: 0s;
+}
+/* 1.0.3：性能模式一并关掉毛玻璃 —— backdrop-filter 是滚动时最贵的合成开销 */
+[data-perf="1"] *,
+[data-perf="1"] *::before,
+[data-perf="1"] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 [data-perf="1"] .message,
 [data-perf="1"] .contact-item,
@@ -2610,8 +2624,8 @@
   color: var(--text-secondary);
   border-radius: 20px;
   padding: 2px 10px;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: var(--blur-6);
+  -webkit-backdrop-filter: var(--blur-6);
 }
 .message-area.enh-has-bg {
   background: var(--card-bg);
@@ -2707,7 +2721,7 @@
   background: var(--card-bg);
 }
 .replay-msg {
-  animation: enhMsgFadeIn 0.26s ease-out;
+  animation: enhMsgFadeIn var(--dur-mid) ease-out;
 }
 .replay-time {
   font-size: 0.68rem;
@@ -2856,7 +2870,7 @@
 
 /* 舞台内部的消息 */
 .replay-msg {
-  animation: enhMsgFadeIn 0.26s ease-out;
+  animation: enhMsgFadeIn var(--dur-mid) ease-out;
 }
 .replay-time {
   font-size: 0.68rem;
@@ -2893,7 +2907,7 @@
   padding: 12px;
   padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(2px);
+  backdrop-filter: var(--blur-2);
 }
 
 .more-panel.active {
@@ -3051,4 +3065,19 @@
   .more-panel-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* ============================================================
+   1.1.0：离屏消息懒渲染（IntersectionObserver 维护 .msg-lazy）
+   ------------------------------------------------------------
+   content-visibility:auto 让浏览器跳过屏外消息的样式 / 布局 / 绘制，
+   滚到附近再恢复（JS 在离开视口 900px 时加类、回来时摘掉）。
+   高度由脚本在「离开那一刻」量好写进 --msg-cv-h 占位，滚动高度不跳。
+   不支持 content-visibility 的浏览器忽略本块，行为与以前一致。
+   ============================================================ */
+@supports (content-visibility: auto) {
+    .message.msg-lazy {
+        content-visibility: auto;
+        contain-intrinsic-size: var(--msg-cv-h, 64px);
+    }
 }

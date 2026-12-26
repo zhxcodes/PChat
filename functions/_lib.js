@@ -246,25 +246,56 @@ export async function saveChatTurn(env, userId, contact, opts) {
   const historyArray = o.historyArray;
 
   const timestamp = new Date().toISOString();
-  const newUserRows = []; // { id, role, content, kind, reply_to }
-  if (!skipUserSave && userMessage) {
-    const r = await env.DB.prepare(
+  const hasUserRow = !skipUserSave && !!userMessage;
+
+  // 安全修复（P1-6）：用户消息与 AI 回复放进同一个 D1 batch（同一事务）。
+  // 原先两次独立 INSERT，第二条失败就会留下「只有用户提问、没有回复」的半截对话。
+  // batch 内任何一条失败整体回滚，historyArray 只在 batch 成功后修改。
+  const statements = [];
+  if (hasUserRow) {
+    statements.push(env.DB.prepare(
       "INSERT INTO chat_history (user_id, contact_id, role, content, kind, reply_to, created_at) VALUES (?, ?, ?, ?, 'normal', ?, ?)"
-    ).bind(userId, contact, 'user', userMessage, replyTo, timestamp).run();
-    newUserRows.push({ id: r.meta.last_row_id, role: 'user', content: userMessage, kind: 'normal', reply_to: replyTo });
+    ).bind(userId, contact, 'user', userMessage, replyTo, timestamp));
   }
-  const assistantRes = await env.DB.prepare(
+  statements.push(env.DB.prepare(
     "INSERT INTO chat_history (user_id, contact_id, role, content, kind, created_at) VALUES (?, ?, ?, ?, 'normal', ?)"
-  ).bind(userId, contact, 'assistant', assistantReply, timestamp).run();
+  ).bind(userId, contact, 'assistant', assistantReply, timestamp));
+
+  const results = await env.DB.batch(statements);
+  const userInsert = hasUserRow ? results[0] : null;
+  const assistantInsert = hasUserRow ? results[1] : results[0];
+
+  const newUserRows = [];
+  if (hasUserRow) {
+    newUserRows.push({
+      id: userInsert && userInsert.meta ? userInsert.meta.last_row_id : null,
+      role: 'user',
+      content: userMessage,
+      kind: 'normal',
+      reply_to: replyTo,
+    });
+  }
 
   for (const row of newUserRows) historyArray.push(row);
-  const assistantRow = { id: assistantRes.meta.last_row_id, role: 'assistant', content: assistantReply, kind: 'normal', timestamp };
+  const assistantRow = {
+    id: assistantInsert && assistantInsert.meta ? assistantInsert.meta.last_row_id : null,
+    role: 'assistant',
+    content: assistantReply,
+    kind: 'normal',
+    timestamp,
+  };
   historyArray.push(assistantRow);
-  const trimmed = historyArray.slice(-CHAT_CACHE_MAX);
-  const cacheKey = `${CHAT_CACHE_PREFIX}${userId}_${contact}`;
-  await env.CHAT_HISTORY.put(cacheKey, JSON.stringify(trimmed), {
-    expirationTtl: CHAT_CACHE_TTL,
-  });
+
+  // KV 热缓存回填：失败只记日志，不回滚已落库的对话（D1 是事实来源）
+  try {
+    const trimmed = historyArray.slice(-CHAT_CACHE_MAX);
+    const cacheKey = `${CHAT_CACHE_PREFIX}${userId}_${contact}`;
+    await env.CHAT_HISTORY.put(cacheKey, JSON.stringify(trimmed), {
+      expirationTtl: CHAT_CACHE_TTL,
+    });
+  } catch (e) {
+    console.warn('回填聊天热缓存失败（已落库，忽略）:', e && e.message);
+  }
 
   return { userRow: newUserRows[0] || null, assistantRow };
 }
@@ -341,17 +372,25 @@ function stripCodeFence(s) {
 
 // 用大模型把一段对话提炼成结构化记忆（失败返回 null）
 // 返回：{ memory, emotion, emotion_score, commitments[] }（第 17、18 项）
-async function summarizeMemory(env, messages) {
+export async function summarizeMemory(env, messages) {
   try {
     const apiKey = env.DEEPSEEK_API_KEY;
     if (!apiKey) return null;
     const text = messages.map((m) => (m.role === 'user' ? '用户' : 'AI') + '：' + m.content).join('\n');
-    const res = await fetch(`${resolveAiBase(env)}/chat/completions`, {
+    // 安全修复（P0-3）：cf-aig-authorization 只在请求确实发往管理员配置的 AI Gateway 时携带，
+    // 与 ai/stream.js 口径一致；否则 Gateway Token 会被发往 DeepSeek 直连地址（第三方泄露）。
+    const apiBase = resolveAiBase(env);
+    const gatewayBase = (env.AI_GATEWAY_URL ? String(env.AI_GATEWAY_URL).trim().replace(/\/+$/, '') : '');
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+    if (gatewayBase && apiBase === gatewayBase && env.CF_AIG_TOKEN) {
+      headers['cf-aig-authorization'] = `Bearer ${env.CF_AIG_TOKEN}`;
+    }
+    const res = await fetch(`${apiBase}/chat/completions`, {
       method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json', 
-        Authorization: `Bearer ${apiKey}`,
-        'cf-aig-authorization': `Bearer ${env.CF_AIG_TOKEN}`,},
+      headers,
       body: JSON.stringify({
         model: DEFAULT_AI_MODEL,
         messages: [
@@ -765,7 +804,9 @@ export async function searchMemoryIds(env, userId, contactId, queryText, topN = 
 
 // ============================================================
 // 第 9 项：Turnstile 人机验证
-// 未配置 TURNSTILE_SECRET 时跳过（保持可用）；校验异常也放行，避免误伤正常用户。
+// 未配置 TURNSTILE_SECRET 时才跳过（保持本地可用）；
+// 安全修复（P1-2）：配置了密钥后，请求异常一律 ok:false（fail-closed），
+// 否则攻击者只需制造一次网络故障（或让 siteverify 超时）即可绕过验证。
 // ============================================================
 export async function verifyTurnstile(env, token, ip) {
   const secret = env && env.TURNSTILE_SECRET;
@@ -784,8 +825,9 @@ export async function verifyTurnstile(env, token, ip) {
     if (data && data.success) return { ok: true };
     return { ok: false, error: '人机验证失败，请重试' };
   } catch (e) {
-    console.warn('Turnstile 校验异常（放行）:', e.message);
-    return { ok: true, skipped: true };
+    // 已配置密钥 → 校验无法完成时拒绝，绝不放行
+    console.error('Turnstile 校验异常（已配置密钥，拒绝放行）:', e && e.message);
+    return { ok: false, error: '人机验证服务暂时不可用，请稍后重试' };
   }
 }
 
@@ -939,15 +981,175 @@ export function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
-// 取客户端真实 IP：Cloudflare 一定有 CF-Connecting-IP；
-// 本地 dev / 反向代理场景回退 X-Forwarded-For 的第一段。
-export function getClientIp(request) {
+// 取客户端真实 IP（安全修复 P1-11）。// Cloudflare 运行时一定带 CF-Connecting-IP，此时**只信它**；
+// 绝不回退到可被客户端伪造的 X-Forwarded-For，否则审计日志与限流键都会被污染。
+// 仅本地开发（没有 request.cf）且显式打开 TRUST_X_FORWARDED_FOR 时，才允许读 XFF。
+export function getClientIp(request, env) {
   if (!request || !request.headers || typeof request.headers.get !== 'function') return '';
   const cf = request.headers.get('CF-Connecting-IP');
   if (cf) return String(cf).trim().slice(0, 64);
+  const isCfRuntime = !!request.cf;
+  const trustXff = isEnvFlagEnabled(env && env.TRUST_X_FORWARDED_FOR, false);
+  if (isCfRuntime || !trustXff) return '';
   const forwarded = request.headers.get('X-Forwarded-For');
   if (forwarded) return String(forwarded).split(',')[0].trim().slice(0, 64);
   return '';
+}
+
+// ============================================================
+// 路径参数里的 contact id 校验（安全修复 P1-12）
+// ------------------------------------------------------------
+// role/[id]/* 直接把这个值拼进 KV key，不校验就等于让调用方控制 key：
+// 超长 key 会推高存储成本、异常字符也可能触发 KV 错误。
+// 这里限制长度（LIMITS.contactIdQuery）+ 字符集（字母/数字/_/-/. + 中文），
+// 不合法返回 null，由接口返回 400。
+// 注意：允许中文是为了兼容既有的中文角色 id，不放行空白与控制字符。
+// ============================================================
+const CONTACT_ID_RE = /^[A-Za-z0-9_.\-\u4e00-\u9fa5]+$/;
+
+export function normalizeContactId(raw) {
+  const s = String(raw === null || raw === undefined ? '' : raw).trim();
+  const max = Number(LIMITS.contactIdQuery) || 200;
+  if (!s || s.length > max) return null;
+  if (!CONTACT_ID_RE.test(s)) return null;
+  return s;
+}
+
+// ============================================================
+// 原子限流（安全修复 P1-4）
+// ------------------------------------------------------------
+// 为什么不用 KV：KV 的 get → +1 → put 是三步非原子操作，并发请求会读到同一个旧值，
+// 阈值形同虚设。这里改用 D1 单条条件 UPSERT（SQLite 写入串行化），计数天然准确。
+// 表结构见 migrations/20261205000000_rate_limits.sql。
+// 窗口口径：固定窗口，起点对齐到 windowMs 的整数倍，一条 SQL 即可判断是否跨窗口。
+// 异常口径：D1 / KV 故障一律 fail-closed（拒绝），不再「异常放行」。
+// ============================================================
+let warnedMissingRateTable = false;
+
+function warnMissingRateTable() {
+  if (warnedMissingRateTable) return;
+  warnedMissingRateTable = true;
+  console.error('⚠️ rate_limits 表不存在，限流临时退回 KV（请执行 migrations/20261205000000_rate_limits.sql）');
+}
+
+function isMissingTableError(err) {
+  return /no such table/i.test(String((err && err.message) || err || ''));
+}
+
+// 计算当前固定窗口的起点与建议重试秒数
+function rateWindow(windowMs, now) {
+  const w = Math.max(1000, Number(windowMs) || 60000);
+  const start = Math.floor(now / w) * w;
+  const retryAfter = Math.max(1, Math.ceil((start + w - now) / 1000));
+  return { start, retryAfter, windowMs: w };
+}
+
+// 只读当前计数（不清零、不自增）。用于「先看是否已锁定，失败时再计数」的账号维度限流。
+export async function rateLimitPeek(env, bucket, windowMs, now = Date.now()) {
+  const key = String(bucket).slice(0, 200);
+  const { start, retryAfter } = rateWindow(windowMs, now);
+  try {
+    const row = await env.DB.prepare(
+      'SELECT count, window_start FROM rate_limits WHERE bucket = ?'
+    ).bind(key).first();
+    if (!row || Number(row.window_start) !== start) return { count: 0, retryAfter };
+    return { count: Number(row.count) || 0, retryAfter };
+  } catch (e) {
+    if (isMissingTableError(e)) return kvRatePeek(env, key, start, retryAfter);
+    console.error('限流计数读取失败（fail-closed）:', e && e.message);
+    return { count: Number.MAX_SAFE_INTEGER, retryAfter, degraded: true };
+  }
+}
+
+// 原子自增并判断是否超限。返回 { limited, count, retryAfter }。
+// limit <= 0 表示不限制（直接放行）。
+// 过期限流计数行回收（P1-5）：限流桶按 IP / 用户名 / 用户生成（尤其登录的 login_user_* 任意用户名都会建桶），
+// 不清理 D1 会持续增长。updated_at 早于 24 小时即可安全删除（最长窗口 15 分钟）；
+// 每个 isolate 每小时最多扫一次，清理失败不影响本次计数与限流判定。
+const RATE_LIMIT_STALE_MS = 24 * 60 * 60 * 1000;
+const RATE_LIMIT_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+let lastRateLimitSweep = 0;
+async function sweepExpiredRateLimits(env, now) {
+  if (now - lastRateLimitSweep < RATE_LIMIT_SWEEP_INTERVAL_MS) return;
+  lastRateLimitSweep = now;
+  try {
+    await env.DB.prepare('DELETE FROM rate_limits WHERE updated_at < ?').bind(now - RATE_LIMIT_STALE_MS).run();
+  } catch (e) { /* 清理失败忽略：下次再试 */ }
+}
+
+export async function rateLimitHit(env, bucket, limit, windowMs, now = Date.now()) {
+  const lim = Math.max(0, Math.floor(Number(limit) || 0));
+  if (!lim) return { limited: false, count: 0, retryAfter: 0 };
+  const key = String(bucket).slice(0, 200);
+  const { start, retryAfter, windowMs: w } = rateWindow(windowMs, now);
+  try {
+    // 跨窗口时 count 重置为 1、window_start 改为新窗口；同窗口则 count + 1。
+    // 单条语句完成「读 + 判 + 写」，并发下不会互相覆盖。
+    const row = await env.DB.prepare(
+      `INSERT INTO rate_limits (bucket, window_start, count, updated_at)
+       VALUES (?, ?, 1, ?)
+       ON CONFLICT(bucket) DO UPDATE SET
+         count = CASE WHEN excluded.window_start = rate_limits.window_start
+                      THEN rate_limits.count + 1 ELSE 1 END,
+         window_start = excluded.window_start,
+         updated_at = excluded.updated_at
+       RETURNING count`
+    ).bind(key, start, now).first();
+    await sweepExpiredRateLimits(env, now);
+    const count = (row && row.count != null) ? Number(row.count) : 1;
+    return { limited: count > lim, count, retryAfter };
+  } catch (e) {
+    if (isMissingTableError(e)) return kvRateHit(env, key, lim, start, retryAfter, w);
+    console.error('限流计数写入失败（fail-closed）:', e && e.message);
+    return { limited: true, count: lim + 1, retryAfter, degraded: true };
+  }
+}
+
+// 清空某个维度的计数（登录成功 / 管理员解锁时调用）
+export async function rateLimitReset(env, bucket) {
+  const key = String(bucket).slice(0, 200);
+  try {
+    await env.DB.prepare('DELETE FROM rate_limits WHERE bucket = ?').bind(key).run();
+  } catch (e) {
+    if (isMissingTableError(e)) {
+      try { await env.PROMPTS_KV.delete(`rlx_${key}`); } catch (e2) { /* 忽略 */ }
+    } else {
+      console.warn('清理限流计数失败（忽略）:', e && e.message);
+    }
+  }
+  return true;
+}
+
+// ---- 未执行新迁移的存量库：退回 KV 近似计数，但保持 fail-closed ----
+async function kvRatePeek(env, key, start, retryAfter) {
+  warnMissingRateTable();
+  try {
+    const raw = await env.PROMPTS_KV.get(`rlx_${key}`, { type: 'json' });
+    if (!raw || Number(raw.first) !== start) return { count: 0, retryAfter };
+    return { count: Number(raw.count) || 0, retryAfter };
+  } catch (e) {
+    return { count: Number.MAX_SAFE_INTEGER, retryAfter, degraded: true };
+  }
+}
+
+async function kvRateHit(env, key, lim, start, retryAfter, windowMs) {
+  warnMissingRateTable();
+  try {
+    const kvKey = `rlx_${key}`;
+    const raw = await env.PROMPTS_KV.get(kvKey, { type: 'json' });
+    const rec = (raw && Number(raw.first) === start)
+      ? { count: Number(raw.count) || 0, first: start }
+      : { count: 0, first: start };
+    rec.count += 1;
+    await env.PROMPTS_KV.put(kvKey, JSON.stringify(rec), {
+      expirationTtl: Math.max(60, Math.ceil(windowMs / 1000)),
+    });
+    return { limited: rec.count > lim, count: rec.count, retryAfter };
+  } catch (e) {
+    // KV 也不可用 → 拒绝（审查要求：异常时 fail-closed）
+    console.error('限流计数写入失败（KV 兜底，fail-closed）:', e && e.message);
+    return { limited: true, count: lim + 1, retryAfter, degraded: true };
+  }
 }
 
 // ============================================================

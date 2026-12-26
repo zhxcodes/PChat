@@ -18,19 +18,21 @@
             } catch (e) {}
         })();
     </script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- P2-5：图标样式本地自托管（见 static/vendor/font-awesome），不再请求 cdnjs -->
+    <link rel="stylesheet" href="/vendor/font-awesome/css/all.min.css">
     <link rel="stylesheet" href="/css/theme.css">
     <link rel="stylesheet" href="/css/base.css">
     <link rel="stylesheet" href="/css/components.css">
     <link rel="stylesheet" href="/css/chat.css">
     <link rel="stylesheet" href="/css/studio.css">
+    <script src="/js/vitals.js" defer></script>
 </head>
 <body class="studio-body">
 
     <a class="studio-skip" href="#studioMain">跳到主要内容</a>
 
     <header class="studio-topbar">
-        <a class="studio-back" href="/"><i class="fas fa-chevron-left"></i><span>返回聊天</span></a>
+        <a class="studio-back" href="/" aria-label="返回聊天"><i class="fas fa-chevron-left" aria-hidden="true"></i><span>返回聊天</span></a>
         <div class="studio-brand"><i class="fas fa-wand-magic-sparkles"></i> 外观与玩法中心</div>
         <span class="studio-version" data-app-version>v1.0.0</span>
     </header>
@@ -162,14 +164,14 @@
                 <div class="studio-field">
                     <div class="studio-field-label">模糊 <b id="bgBlurValue">0px</b>（仅本地图片）</div>
                     <div class="studio-inline-row">
-                        <input type="range" id="bgBlur" min="0" max="12" step="1" value="0">
+                        <input type="range" id="bgBlur" min="0" max="12" step="1" value="0" aria-label="背景模糊强度">
                     </div>
                 </div>
 
                 <div class="studio-field">
                     <div class="studio-field-label">遮罩浓度 <b id="bgDimValue">18%</b>（越高背景越暗、文字越清晰）</div>
                     <div class="studio-inline-row">
-                        <input type="range" id="bgDim" min="0" max="60" step="2" value="18">
+                        <input type="range" id="bgDim" min="0" max="60" step="2" value="18" aria-label="背景压暗程度">
                     </div>
                 </div>
 
@@ -283,7 +285,7 @@
                 <div class="studio-field">
                     <div class="studio-field-label">语速</div>
                     <div class="studio-inline-row">
-                        <input type="range" id="ttsRate" min="0.5" max="2" step="0.1" value="1">
+                        <input type="range" id="ttsRate" min="0.5" max="2" step="0.1" value="1" aria-label="朗读语速">
                         <span class="studio-rate-value" id="ttsRateValue">1.0x</span>
                         <button class="studio-btn" type="button" id="ttsTest"><i class="fas fa-play"></i> 试听</button>
                         <button class="studio-btn" type="button" id="ttsStop"><i class="fas fa-stop"></i> 停止</button>

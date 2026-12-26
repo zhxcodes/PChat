@@ -172,11 +172,13 @@
             tile.dataset.accent = a.id;
             tile.dataset.theme = effectiveTheme();
             tile.setAttribute('aria-label', a.label + '配色');
+            // 无障碍：卡片里的气泡预览 / 发送按钮 / 比例都是装饰示意，标 aria-hidden 避免
+            // 读屏把整块示例文本当按钮名念出来；可见主标签「石墨」包含在 aria-label 里即可。
             tile.innerHTML =
                 '<span class="tile-head"><span class="tile-name">' + esc(a.label) + '</span>' +
-                '<span class="tile-check">✓ 使用中</span></span>' +
-                '<span class="tile-bubble">今晚的雨，像有人在窗外敲</span>' +
-                '<span class="tile-bottom"><span class="tile-btn">发送</span>' +
+                '<span class="tile-check" aria-hidden="true">✓ 使用中</span></span>' +
+                '<span class="tile-bubble" aria-hidden="true">今晚的雨，像有人在窗外敲</span>' +
+                '<span class="tile-bottom" aria-hidden="true"><span class="tile-btn">发送</span>' +
                 '<span class="tile-ratio">—</span></span>';
             tile.addEventListener('click', function () {
                 E.setAccent(a.id);
@@ -513,8 +515,19 @@
         });
         var content = m.container.querySelector('.studio-changelog');
         try {
-            var res = await fetch('/CHANGELOG.md', { cache: 'no-cache' });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
+            // 更新日志：大版本文件夹 / 小版本文件（1.0.1 → /update_log/1.X/1.0.md），回退 /CHANGELOG.md
+            var vp = String(window.APP_VERSION || '').split('.');
+            var urls = [];
+            if (vp.length >= 2 && /^\d+$/.test(vp[0]) && /^\d+$/.test(vp[1])) {
+                urls.push('/update_log/' + vp[0] + '.X/' + vp[0] + '.' + vp[1] + '.md');
+            }
+            urls.push('/CHANGELOG.md');
+            var res = null;
+            for (var i = 0; i < urls.length; i++) {
+                var r = await fetch(urls[i], { cache: 'no-cache' });
+                if (r.ok) { res = r; break; }
+            }
+            if (!res) throw new Error('HTTP 404');
             var md = await res.text();
             var html = (window.marked && marked.parse) ? marked.parse(md) : '<pre>' + esc(md) + '</pre>';
             if (window.DOMPurify) html = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
@@ -611,7 +624,7 @@
     // ======================== 初始化 ========================
     function init() {
         Array.prototype.forEach.call(document.querySelectorAll('[data-app-version]'), function (n) {
-            n.textContent = 'v' + (window.APP_VERSION || '1.0.0');
+            n.textContent = 'v' + (window.APP_VERSION || '1.1.1');
         });
 
         if (!E) {

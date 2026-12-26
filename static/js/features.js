@@ -418,7 +418,7 @@ function initClearHistory() {
 // ======================== 版本号 / 更新日志（关于项目） ========================
 // 版本号唯一来源是 static/js/version.js（0.11.0 起独立成文件，管理页也要用）；
 // 这里保留兜底，万一某个页面漏引 version.js 也不会显示 undefined。
-window.APP_VERSION = window.APP_VERSION || '1.0.0';
+window.APP_VERSION = window.APP_VERSION || '1.1.1';
 
 // 回填页面上所有 [data-app-version] 占位（设置面板「关于项目」）
 function fillVersionLabels() {
@@ -455,10 +455,10 @@ async function openChangelog() {
     overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
 
     try {
-        // 根目录 CHANGELOG.md 不在 Pages 托管目录内，static/CHANGELOG.md 是它的副本
-        const res = await fetch('/CHANGELOG.md', { cache: 'no-cache' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const md = await res.text();
+        // 更新日志按大版本拆分：static/update_log/<major>.x/<major>.x.md
+        // 优先读当前大版本（弹窗只展示本大版本 + 折叠历史版本，加载更快），
+        // 取不到再回退 /CHANGELOG.md 索引（老部署 / 版本号缺失时兜底）。
+        const md = await fetchChangelogMarkdown();
         let html;
         if (window.marked && typeof window.marked.parse === 'function') {
             html = window.marked.parse(md);
@@ -475,10 +475,34 @@ async function openChangelog() {
     }
 }
 
+// 读取更新日志 Markdown。日志结构是「大版本文件夹 / 小版本文件」：
+//   1.0.1 → /update_log/1.X/1.0.md
+// 版本号取自 window.APP_VERSION，取不到再退回根入口 /CHANGELOG.md，
+// 因此发新小版本（1.1）或新大版本（2.0）都不需要改这里。
+async function fetchChangelogMarkdown() {
+    const parts = String(window.APP_VERSION || '').split('.');
+    const urls = [];
+    if (parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+        urls.push(`/update_log/${parts[0]}.X/${parts[0]}.${parts[1]}.md`);
+    }
+    urls.push('/CHANGELOG.md');
+
+    let lastErr = null;
+    for (const url of urls) {
+        try {
+            const res = await fetch(url, { cache: 'no-cache' });
+            if (res.ok) return await res.text();
+            lastErr = new Error('HTTP ' + res.status);
+        } catch (e) {
+            lastErr = e;
+        }
+    }
+    throw lastErr || new Error('更新日志不可用');
+}
+
 // 更新日志折叠：保留第一个版本（第一个 h2 及其后内容），其余收进 <details>
 // 只搬运已 sanitize 过的节点，不拼接 HTML 字符串
-function collapseOldVersions(root) {
-    const versions = root.querySelectorAll('h2');
+function collapseOldVersions(root) {    const versions = root.querySelectorAll('h2');
     if (versions.length < 2) return;
 
     const details = document.createElement('details');
@@ -691,6 +715,12 @@ function buildMessageContextItems(msgEl) {
     }
     items.push({ icon: 'fa-clock-rotate-left', label: '查看编辑历史', fn: () => openEditHistory(msgEl) });
     items.push({ icon: 'fa-trash-can', label: '删除消息', danger: true, fn: () => deleteMessageFromMenu(msgEl) });
+
+    // 扩展钩子（P2-11）：增强模块可往里插入自己的菜单项，
+    // 不再需要覆盖 buildMessageContextItems 这个全局函数。
+    if (window.PChat && window.PChat.hooks) {
+        window.PChat.hooks.emit('message:context-menu', msgEl, items);
+    }
     return items;
 }
 
@@ -924,16 +954,27 @@ function renderSearchResults(list, q, hasMore) {
         row.className = 'search-item';
         const roleLabel = m.role === 'user' ? '我' : 'AI';
         const time = formatFullTime(m.created_at || '');
-        // 关键词高亮（先转义再插入 mark，避免 XSS）
-        const safe = escapeHtml(String(m.content || '')).replace(/\n/g, ' ');
-        const idx = safe.toLowerCase().indexOf(escapeHtml(q).toLowerCase());
-        let preview = safe.slice(0, 160);
-        if (idx >= 0) {
-            const start = Math.max(0, idx - 40);
-            preview = (start > 0 ? '…' : '') + safe.slice(start, start + 160);
+        // 修复（P2-8）：先在**原文**上定位并截断，再对片段做转义。
+        // 原实现先 escapeHtml 再 slice(160)，会把 &amp; / &lt; 这类实体拦腰截断，
+        // 预览里出现残缺的 "&am"。命中处用 <mark> 高亮（转义后再包标签，不会引入 XSS）。
+        const raw = String(m.content || '').replace(/\r?\n/g, ' ');
+        const needle = String(q || '').toLowerCase();
+        const lowerRaw = raw.toLowerCase();
+        const hitIdx = needle ? lowerRaw.indexOf(needle) : -1;
+        const winStart = hitIdx >= 0 ? Math.max(0, hitIdx - 40) : 0;
+        const winEnd = Math.min(raw.length, winStart + 160);
+        const segment = raw.slice(winStart, winEnd);
+        let preview;
+        if (hitIdx >= 0 && hitIdx >= winStart && hitIdx + needle.length <= winEnd) {
+            const rel = hitIdx - winStart;
+            preview = escapeHtml(segment.slice(0, rel))
+                + '<mark>' + escapeHtml(segment.slice(rel, rel + needle.length)) + '</mark>'
+                + escapeHtml(segment.slice(rel + needle.length));
         } else {
-            preview += safe.length > 160 ? '…' : '';
+            preview = escapeHtml(segment);
         }
+        if (winStart > 0) preview = '…' + preview;
+        if (winEnd < raw.length) preview += '…';
         row.innerHTML = `
             <div class="search-item-head"><span class="search-role">${roleLabel}</span><span class="search-time">${escapeHtml(time)}</span></div>
             <div class="search-item-text">${preview}</div>
@@ -1157,7 +1198,11 @@ function renderReactionsOn(msgEl) {
     const set = reactionsMap.get(id);
     let bar = msgEl.querySelector('.reaction-bar');
     if (!set || set.size === 0) {
-        if (bar) bar.remove();
+        if (bar) {
+            bar.remove();
+            // P2-1：移除表情条后消息变矮，同步刷新懒渲染占位高度，避免滚回时高度跳变
+            if (typeof refreshLazyHeight === 'function') refreshLazyHeight(msgEl);
+        }
         return;
     }
     if (!bar) {
@@ -1174,6 +1219,8 @@ function renderReactionsOn(msgEl) {
         chip.addEventListener('click', () => toggleReaction(id, em, msgEl));
         bar.appendChild(chip);
     });
+    // P2-1：表情条会改变消息高度，重新量一次内容盒高度写回 --msg-cv-h
+    if (typeof refreshLazyHeight === 'function') refreshLazyHeight(msgEl);
 }
 
 // ======================== 编辑历史（第 25 项） ========================
@@ -1338,6 +1385,9 @@ function initPasswordToggles() {
             btn.innerHTML = show
                 ? '<i class="fas fa-eye-slash"></i>'
                 : '<i class="fas fa-eye"></i>';
+            // 1.0.3：读屏要知道当前是「已显示」还是「已隐藏」
+            btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+            btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
         });
     });
 }

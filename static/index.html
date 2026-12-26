@@ -25,17 +25,31 @@
                 if (l) l.setAttribute('href', d === 'dark' ? '/favicon-dark.svg' : '/favicon.svg');
             };
             window.updateFavicon();
-            setTimeout(function () {
+            // 修复（P2-9）：加载页不再固定 5 秒强制隐藏。
+            // 登录页是静态结构，DOM 就绪即可显示，不必等接口；这里留 8 秒硬兜底，
+            // 避免极端情况（首屏脚本异常）下加载页永久遮挡登录框。
+            window.__hideSplash = function () {
                 var s = document.getElementById('splash-screen');
-                if (s) s.classList.add('hide');
-            }, 5000);
+                if (!s || s.classList.contains('hide')) return;
+                s.classList.add('hide');
+                setTimeout(function () {
+                    if (s && s.parentNode) s.parentNode.removeChild(s);
+                }, 500);
+            };
+            document.addEventListener('DOMContentLoaded', function () {
+                setTimeout(window.__hideSplash, 150);
+            });
+            setTimeout(window.__hideSplash, 8000);
         })();
     </script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- P2-5：图标样式改本地自托管（static/vendor/font-awesome），不再依赖 cdnjs；
+         去掉外链样式与字体请求，首屏不再被第三方网络拖慢，也不再需要 SRI/crossorigin。 -->
+    <link rel="stylesheet" href="vendor/font-awesome/css/all.min.css">
     <link rel="stylesheet" href="css/theme.css">
     <link rel="stylesheet" href="css/base.css">
     <link rel="stylesheet" href="css/components.css">
     <link rel="stylesheet" href="css/chat.css">
+    <script src="js/vitals.js" defer></script>
 </head>
 <body>
 
@@ -61,73 +75,74 @@
         <aside class="sidebar" id="sidebar">
             <div class="sidebar-header">
                 <span><i class="fas fa-comments"></i> 联系人</span>
-                <button class="collapse-btn" id="collapseBtn" title="收起侧边栏">
+                <button class="collapse-btn" id="collapseBtn" title="收起侧边栏" aria-label="收起侧边栏">
                     <i class="fas fa-chevron-left"></i>
                 </button>
             </div>
             <div class="contacts-list" id="contacts-list">
             </div>
         </aside>
-        <button class="expand-btn" id="expandBtn" title="展开侧边栏" style="display:none;">
+        <button class="expand-btn" id="expandBtn" title="展开侧边栏" style="display:none;" aria-label="展开侧边栏">
             <i class="fas fa-chevron-right"></i>
         </button>
         <!-- 主聊天区域 -->
         <main class="main">
             <header class="header">
                 <div class="user-profile">
-                    <img id="user-avatar" src="https://ui-avatars.com/api/?name=User&background=random" alt="用户头像">
+                    <!-- P2-4：默认头像走本地 SVG（登录后由 JS 用本地生成的首字母头像替换），不再请求第三方头像服务 -->
+                    <img id="user-avatar" src="images/default-avatar.svg" alt="用户头像">
                     <div>
                         <h1 id="username">Personal Chat</h1>
                         <span id="user-status">状态: 正在连接...</span>
                     </div>
                 </div>
                 <div class="user-actions">
-                    <button id="enhPaletteBtn" class="header-btn" title="命令面板（Ctrl+Shift+P）">
+                    <button id="enhPaletteBtn" class="header-btn" title="命令面板（Ctrl+Shift+P）" aria-label="命令面板（Ctrl+Shift+P）">
                         <i class="fas fa-wand-magic-sparkles"></i>
                     </button>
-                    <button id="rolesLink" class="header-btn" title="管理后台"><i class="fas fa-cogs"></i></button>
-                    <button id="adminLink" class="header-btn" title="系统管理" style="display:none;"><i class="fas fa-user-shield"></i></button>
-                    <button id="syncBtn" class="header-btn" title="强制同步云端数据">
+                    <button id="rolesLink" class="header-btn" title="管理后台" aria-label="管理后台"><i class="fas fa-cogs"></i></button>
+                    <button id="adminLink" class="header-btn" title="系统管理" style="display:none;" aria-label="系统管理"><i class="fas fa-user-shield"></i></button>
+                    <button id="syncBtn" class="header-btn" title="强制同步云端数据" aria-label="强制同步云端数据">
                         <i class="fas fa-cloud-download-alt"></i>
                     </button>
-                    <button id="profile-btn" title="个人资料"><i class="fas fa-user"></i></button>
-                    <button id="settings-btn" title="设置"><i class="fas fa-cog"></i></button>
-                    <button id="logout-btn" title="退出登录"><i class="fas fa-sign-out-alt"></i></button>
-                    <button id="userMoreBtn" class="user-more-btn" title="更多账号操作" aria-haspopup="dialog" aria-expanded="false" aria-controls="userMorePanel">
+                    <button id="profile-btn" title="个人资料" aria-label="个人资料"><i class="fas fa-user"></i></button>
+                    <button id="settings-btn" title="设置" aria-label="设置"><i class="fas fa-cog"></i></button>
+                    <button id="logout-btn" title="退出登录" aria-label="退出登录"><i class="fas fa-sign-out-alt"></i></button>
+                    <button id="userMoreBtn" class="user-more-btn" title="更多账号操作" aria-haspopup="dialog" aria-expanded="false" aria-controls="userMorePanel" aria-label="更多账号操作">
                         <i class="fas fa-ellipsis-vertical"></i>
                     </button>
                 </div>
             </header>
             <!-- 当前联系人标题 -->
             <div class="chat-header">
-                <button class="mobile-menu-btn" id="mobileMenuBtn" title="联系人列表">
+                <button class="mobile-menu-btn" id="mobileMenuBtn" title="联系人列表" aria-label="联系人列表">
                     <i class="fas fa-bars"></i>
                 </button>
                 <h2 id="chat-header">请选择联系人</h2>
                 <span class="subheader" id="chat-subheader">选择一个联系人开始对话</span>
                 <div class="chat-header-actions">
-                    <button id="searchBtn" class="chat-header-btn" title="搜索聊天记录">
+                    <button id="searchBtn" class="chat-header-btn" title="搜索聊天记录" aria-label="搜索聊天记录">
                         <i class="fas fa-magnifying-glass"></i>
                     </button>
-                    <button id="replayBtn" class="chat-header-btn" title="时光机：回放某一天的对话">
+                    <button id="replayBtn" class="chat-header-btn" title="时光机：回放某一天的对话" aria-label="时光机：回放某一天的对话">
                         <i class="fas fa-clock-rotate-left"></i>
                     </button>
-                    <button id="favoritesBtn" class="chat-header-btn" title="我的收藏" style="display:none;">
+                    <button id="favoritesBtn" class="chat-header-btn" title="我的收藏" style="display:none;" aria-label="我的收藏">
                         <i class="fas fa-star"></i>
                     </button>
-                    <button id="exportBtn" class="chat-header-btn" title="导出对话" style="display:none;">
+                    <button id="exportBtn" class="chat-header-btn" title="导出对话" style="display:none;" aria-label="导出对话">
                         <i class="fas fa-file-export"></i>
                     </button>
-                    <button id="commitmentsBtn" class="chat-header-btn" title="AI 答应你的事" style="display:none;">
+                    <button id="commitmentsBtn" class="chat-header-btn" title="AI 答应你的事" style="display:none;" aria-label="AI 答应你的事">
                         <i class="fas fa-handshake"></i>
                     </button>
-                    <button id="chatAiSettingsBtn" class="chat-header-btn" title="AI 模型设置" style="display:none;">
+                    <button id="chatAiSettingsBtn" class="chat-header-btn" title="AI 模型设置" style="display:none;" aria-label="AI 模型设置">
                         <i class="fas fa-sliders"></i>
                     </button>
-                    <button id="clearHistoryBtn" class="chat-header-btn" title="删除聊天记录" style="display:none;">
+                    <button id="clearHistoryBtn" class="chat-header-btn" title="删除聊天记录" style="display:none;" aria-label="删除聊天记录">
                         <i class="fas fa-trash-can"></i>
                     </button>
-                    <button id="chatMoreBtn" class="chat-header-btn chat-more-btn" title="更多操作" aria-haspopup="dialog" aria-expanded="false" aria-controls="chatMorePanel">
+                    <button id="chatMoreBtn" class="chat-header-btn chat-more-btn" title="更多操作" aria-haspopup="dialog" aria-expanded="false" aria-controls="chatMorePanel" aria-label="更多操作">
                         <i class="fas fa-ellipsis-vertical"></i>
                     </button>
                 </div>
@@ -139,7 +154,7 @@
             </div>
 
             <!-- 快捷回到最新消息 -->
-            <button class="jump-bottom-btn" id="jumpBottomBtn" title="回到最新消息">
+            <button class="jump-bottom-btn" id="jumpBottomBtn" title="回到最新消息" aria-label="回到最新消息">
                 <i class="fas fa-chevron-down"></i>
             </button>
 
@@ -152,10 +167,9 @@
                     <div id="quoteBox" class="quote-box" style="display:none;">
                         <span class="quote-label"><i class="fas fa-reply"></i> 正在回复</span>
                         <span id="quoteText" class="quote-text"></span>
-                        <button id="quoteCancel" class="quote-cancel" title="取消引用"><i class="fas fa-xmark"></i></button>
-                    </div>
-                    <div class="input-row">
-                        <button id="directorToggleBtn" class="chat-header-btn" title="导演词（临时AI提示词）">
+                        <button id="quoteCancel" class="quote-cancel" title="取消引用" aria-label="取消引用"><i class="fas fa-xmark"></i></button>
+                    </div>                    <div class="input-row">
+                        <button id="directorToggleBtn" class="chat-header-btn" title="导演词（临时AI提示词）" aria-label="导演词（临时AI提示词）">
                             <i class="fas fa-clapperboard"></i>
                         </button>
                         <textarea id="msgInput" rows="1" placeholder="输入消息..." autocomplete="off"></textarea>
@@ -195,7 +209,7 @@
                     <label for="current-password">当前密码（用于验证）</label>
                     <div class="password-container">
                         <input type="password" id="current-password" placeholder="输入当前密码">
-                        <button class="toggle-password" type="button">
+                        <button class="toggle-password" type="button" title="显示/隐藏密码" aria-label="显示/隐藏密码" aria-pressed="false">
                             <i class="fas fa-eye"></i>
                         </button>
                     </div>
@@ -204,7 +218,7 @@
                     <label for="new-password">新密码</label>
                     <div class="password-container">
                         <input type="password" id="new-password" placeholder="输入新密码（可选）">
-                        <button class="toggle-password" type="button">
+                        <button class="toggle-password" type="button" title="显示/隐藏密码" aria-label="显示/隐藏密码" aria-pressed="false">
                             <i class="fas fa-eye"></i>
                         </button>
                     </div>
@@ -280,7 +294,7 @@
                         <label for="user-api-key">私有 API Key（保存后优先于系统 Key）</label>
                         <div class="password-container">
                             <input type="password" id="user-api-key" placeholder="sk-..." autocomplete="off" spellcheck="false">
-                            <button class="toggle-password" type="button" title="显示/隐藏">
+                            <button class="toggle-password" type="button" title="显示/隐藏" aria-label="显示/隐藏" aria-pressed="false">
                                 <i class="fas fa-eye"></i>
                             </button>
                         </div>
@@ -361,7 +375,7 @@
                             <span>温度 (Temperature)</span>
                             <span class="param-controls">
                                 <span class="param-value" id="ai-temp-display">0.70</span>
-                                <button type="button" class="param-info-btn" data-param="temperature" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="temperature" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <input type="range" id="ai-temp" min="0" max="2" step="0.05" value="0.7">
@@ -371,7 +385,7 @@
                             <span>Top P</span>
                             <span class="param-controls">
                                 <span class="param-value" id="ai-topp-display">0.90</span>
-                                <button type="button" class="param-info-btn" data-param="top_p" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="top_p" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <input type="range" id="ai-topp" min="0" max="1" step="0.05" value="0.9">
@@ -381,7 +395,7 @@
                             <span>Max Tokens</span>
                             <span class="param-controls">
                                 <span class="param-value" id="ai-max-tokens-display">2048</span>
-                                <button type="button" class="param-info-btn" data-param="max_tokens" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="max_tokens" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <input type="range" id="ai-max-tokens" min="256" max="8192" step="128" value="2048">
@@ -391,7 +405,7 @@
                             <span>频率惩罚 (Frequency Penalty)</span>
                             <span class="param-controls">
                                 <span class="param-value" id="ai-freq-penalty-display">0.0</span>
-                                <button type="button" class="param-info-btn" data-param="frequency_penalty" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="frequency_penalty" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <input type="range" id="ai-freq-penalty" min="-2" max="2" step="0.1" value="0">
@@ -401,7 +415,7 @@
                             <span>存在惩罚 (Presence Penalty)</span>
                             <span class="param-controls">
                                 <span class="param-value" id="ai-pres-penalty-display">0.0</span>
-                                <button type="button" class="param-info-btn" data-param="presence_penalty" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="presence_penalty" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <input type="range" id="ai-pres-penalty" min="-2" max="2" step="0.1" value="0">
@@ -411,7 +425,7 @@
                             <span>记忆窗口 (Memory Window)</span>
                             <span class="param-controls">
                                 <span class="param-value" id="ai-memory-window-display">30</span>
-                                <button type="button" class="param-info-btn" data-param="memory_window" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="memory_window" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <input type="range" id="ai-memory-window" min="10" max="100" step="5" value="30">
@@ -422,7 +436,7 @@
                             <span>上下文长度 (Context Window)</span>
                             <span class="param-controls">
                                 <span class="param-value" id="ai-context-window-display">20</span>
-                                <button type="button" class="param-info-btn" data-param="context_window" title="参数详情"><i class="fas fa-circle-info"></i></button>
+                                <button type="button" class="param-info-btn" data-param="context_window" title="参数详情" aria-label="参数详情"><i class="fas fa-circle-info"></i></button>
                             </span>
                         </label>
                         <input type="range" id="ai-context-window" min="5" max="100" step="5" value="20">

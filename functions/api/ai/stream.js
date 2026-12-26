@@ -7,36 +7,13 @@
 // 安全：消息/联系人长度受限，AI 参数范围钳制，按用户做 KV 频率限制（防滥用烧钱），
 //       错误响应不泄露内部信息（detail 只写服务端日志）。
 
-import { json, clamp, getUserId, LIMITS, loadChatHistory, loadRecentMemories, loadPendingCommitments, maybeExtractMemory, resolveAiBase, DEFAULT_AI_MODEL, updateMoodAndIntimacy, writeEvent, verifyTurnstile, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT, buildSystemPrompt, saveChatTurn, getAppSettings, isSettingEnabled, isEnvFlagEnabled, decryptSecret, USER_API_KEY_NAME, chinaDateKey } from '../../_lib.js';
+import { json, clamp, getUserId, LIMITS, loadChatHistory, loadRecentMemories, loadPendingCommitments, maybeExtractMemory, resolveAiBase, DEFAULT_AI_MODEL, updateMoodAndIntimacy, writeEvent, getClientIp, rateLimitHit, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT, buildSystemPrompt, saveChatTurn, getAppSettings, isSettingEnabled, isEnvFlagEnabled, decryptSecret, USER_API_KEY_NAME, chinaDateKey } from '../../_lib.js';
 
 const MAX_REPLY_CHARS = 200000; // fullReply 累积上限（防御性，避免极端长回复占用内存）
 
-// AI 频率限制：每用户每分钟最多 30 次请求（KV 近似计数，失败放行）
+// AI 频率限制：每用户每分钟最多 30 次请求（D1 原子计数，安全修复 P1-4）
 const AI_RATE_LIMIT_MAX = 30;
 const AI_RATE_LIMIT_WINDOW_MS = 60 * 1000;
-
-// 频率限制：基于 KV 的滑动窗口近似计数；KV 异常时放行
-async function checkAiRateLimit(env, userId) {
-  try {
-    const key = `rl_ai_${userId}`;
-    const now = Date.now();
-    const raw = await env.PROMPTS_KV.get(key, { type: 'json' });
-    let rec = (raw && typeof raw.count === 'number') ? raw : { count: 0, first: now };
-    if (now - rec.first > AI_RATE_LIMIT_WINDOW_MS) {
-      rec = { count: 0, first: now };
-    }
-    if (rec.count >= AI_RATE_LIMIT_MAX) {
-      return { limited: true, retryAfter: Math.ceil((rec.first + AI_RATE_LIMIT_WINDOW_MS - now) / 1000) };
-    }
-    rec.count += 1;
-    await env.PROMPTS_KV.put(key, JSON.stringify(rec), {
-      expirationTtl: Math.ceil(AI_RATE_LIMIT_WINDOW_MS / 1000),
-    });
-    return { limited: false };
-  } catch (e) {
-    return { limited: false };
-  }
-}
 
 // ============================================================
 // Phase 3：AI Key 解析 / 系统 Key 限流 / token 用量
@@ -64,31 +41,10 @@ function getSystemKeyRateLimit(env, settings) {
   return SYSTEM_KEY_RATE_DEFAULT;
 }
 
-// 系统 Key 限流（KV 近似计数，KV 异常时放行，避免锁死用户）
+// 系统 Key 限流（D1 原子计数，安全修复 P1-4：异常时 fail-closed，不再放行）
 async function checkSystemKeyRateLimit(env, userId, limit) {
   if (!limit || limit <= 0) return { limited: false };
-  try {
-    const key = `rl_syskey_${userId}`;
-    const now = Date.now();
-    const raw = await env.PROMPTS_KV.get(key, { type: 'json' });
-    let rec = (raw && typeof raw.count === 'number') ? raw : { count: 0, first: now };
-    if (now - rec.first > SYSTEM_KEY_RATE_WINDOW_MS) {
-      rec = { count: 0, first: now };
-    }
-    if (rec.count >= limit) {
-      return {
-        limited: true,
-        retryAfter: Math.max(1, Math.ceil((rec.first + SYSTEM_KEY_RATE_WINDOW_MS - now) / 1000)),
-      };
-    }
-    rec.count += 1;
-    await env.PROMPTS_KV.put(key, JSON.stringify(rec), {
-      expirationTtl: Math.ceil(SYSTEM_KEY_RATE_WINDOW_MS / 1000),
-    });
-    return { limited: false };
-  } catch (e) {
-    return { limited: false };
-  }
+  return rateLimitHit(env, `syskey_u_${userId}`, limit, SYSTEM_KEY_RATE_WINDOW_MS);
 }
 
 // 解析本次请求可用的 AI Key。返回 { source: 'user'|'system', apiKey } 或 { error, status }。
@@ -130,11 +86,16 @@ function estimateTokens(promptChars, replyChars) {
   return Math.max(1, Math.ceil(promptChars / 3) + Math.ceil(replyChars / 3));
 }
 
-export async function onRequestPost({ request, env, data, ctx }) {
+export async function onRequestPost(ctx) {
+  // 注意（P1-5）：Pages Functions 的 handler 入参就是 context 本身，
+  // 其中包含 request / env / data 以及 waitUntil —— 并不存在嵌套的 ctx 字段。
+  // 只有拿到真正的 context，ctx.waitUntil 才生效（否则后台任务在响应结束后会被中止）。
+  const { request, env, data } = ctx;
+  const waitUntil = (typeof ctx.waitUntil === 'function') ? ctx.waitUntil.bind(ctx) : null;
   const userId = getUserId(data);
   if (!userId) return json({ error: '未登录' }, 401);
 
-  let message, contact, config, continueMode, regenerateMode, provider, director, replyTo, regenerateInstruction, turnstileToken;
+  let message, contact, config, continueMode, regenerateMode, provider, director, replyTo, regenerateInstruction;
   try {
     const body = await request.json();
     message = body.message;
@@ -155,8 +116,6 @@ export async function onRequestPost({ request, env, data, ctx }) {
     regenerateInstruction = (typeof body.regenerate_instruction === 'string' && body.regenerate_instruction.trim())
       ? body.regenerate_instruction.trim().slice(0, 500)
       : '';
-    // Turnstile 令牌（第 9 项）
-    turnstileToken = (typeof body.turnstile_token === 'string') ? body.turnstile_token : '';
   } catch (e) {
     return json({ error: '请求体不是有效的 JSON' }, 400);
   }
@@ -178,13 +137,31 @@ export async function onRequestPost({ request, env, data, ctx }) {
     return json({ error: 'contact 参数过长' }, 400);
   }
 
-  const rate = await checkAiRateLimit(env, userId);
+  const rate = await rateLimitHit(env, `ai_u_${userId}`, AI_RATE_LIMIT_MAX, AI_RATE_LIMIT_WINDOW_MS);
   if (rate.limited) {
     return json({ error: `请求过于频繁，请 ${rate.retryAfter} 秒后再试` }, 429);
   }
 
   // ---------- Phase 3：AI Key 解析（用户 Key 优先，其次系统 Key）与系统 Key 限流 ----------
   const settings = await getAppSettings(env);
+
+  // 安全修复（P1-9）：每日 token 配额（daily_token_limit，0 = 不限制）。
+  // 此前这个键只写在默认值里、没有任何地方执行，管理员也改不了，等于假开关。
+  const dailyLimit = Number(settings.daily_token_limit);
+  if (Number.isFinite(dailyLimit) && dailyLimit > 0) {
+    try {
+      const usedRow = await env.DB.prepare(
+        'SELECT tokens_used FROM user_usage WHERE user_id = ? AND date = ?'
+      ).bind(userId, chinaDateKey()).first();
+      const used = Number(usedRow && usedRow.tokens_used) || 0;
+      if (used >= dailyLimit) {
+        return json({ error: '今日 token 配额已用完，请明天再试或联系管理员', quota: true }, 429);
+      }
+    } catch (e) {
+      // 用量表不可读时不阻断对话（避免因为统计故障让整个站点不能用）
+      console.warn('读取每日用量失败（跳过配额检查）:', e && e.message);
+    }
+  }
   const credentials = await resolveAiCredentials(env, userId, settings);
   if (!credentials.apiKey) {
     return json({ error: credentials.error }, credentials.status || 503);
@@ -196,12 +173,10 @@ export async function onRequestPost({ request, env, data, ctx }) {
     }
   }
 
-  /* Turnstile 人机验证（第 9 项）：未配置 TURNSTILE_SECRET 时自动跳过
-  if (env.TURNSTILE_SECRET) {
-    const tv = await verifyTurnstile(env, turnstileToken, request.headers.get('CF-Connecting-IP'));
-    if (!tv.ok) return json({ error: tv.error || '人机验证失败' }, 403);
-  }
-*/
+  // 这里不做人机验证（撤销审查 P1-3 的「恢复校验」）。
+  // 理由：本接口必须携带有效 session，未登录请求早在 /api/_middleware.js 就被 401 拦掉；
+  // 登录 / 注册入口仍有人机验证，账号侧还有「每用户每分钟 30 次」与系统 Key 限流兜底。
+  // 在已登录的聊天界面反复弹验证码，对正常用户的伤害远大于它挡住的滥用。
   try {
     // ---------- 1+2+3. 并行加载：联系人参数 / 历史记录 / 系统提示词 / 角色元数据 ----------
     // 历史记录统一走 _lib.loadChatHistory（KV 优先、D1 回源、完整性校验、去重），
@@ -497,7 +472,7 @@ export async function onRequestPost({ request, env, data, ctx }) {
         ];
         const task = updateMoodAndIntimacy(env, userId, contact, moodInput);
         try {
-          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
+          if (waitUntil) waitUntil(task);
           else await task;
         } catch (e) {
           console.warn('心情/亲密度更新调度失败（忽略）:', e.message);
@@ -629,7 +604,17 @@ export async function onRequestPost({ request, env, data, ctx }) {
       }
     };
 
-    processStream();
+    // 安全修复（P1-5）：必须挂到 ctx.waitUntil 上。
+    // 裸调用 processStream() 时，客户端断开或 isolate 被回收，消费上游流 / 落库的逻辑
+    // 可能被运行时直接中止，导致本轮回复既不进 D1 也不进 KV。waitUntil 让运行时保证
+    // 该 Promise 跑到结束（Pages Functions 的 ctx 即 context，已从入参解构）。
+    const streamTask = processStream();
+    if (waitUntil) {
+      waitUntil(streamTask.catch((e) => console.error('后台流处理未捕获异常:', e)));
+    } else {
+      // 没有 ctx.waitUntil（本地直调 / 单测）：至少保证异常不会变成 unhandled rejection
+      streamTask.catch((e) => console.error('后台流处理未捕获异常:', e));
+    }
 
     return new Response(readable, {
       headers: {

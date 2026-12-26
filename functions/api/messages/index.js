@@ -67,20 +67,27 @@ export async function onRequestPost({ request, env, data }) {
   if (!user) return json({ error: '用户不存在' }, 401);
 
   const nowISO = new Date().toISOString();
+  const content2 = content.trim().slice(0, LIMITS.content);
+  const cid2 = String(cid).slice(0, LIMITS.contactIdQuery);
+
+  // 安全修复（P1-8）：主键交给数据库自增（AUTOINCREMENT），用 RETURNING 取回。
+  // 原先用 Date.now() 当主键，同毫秒并发必然撞 UNIQUE；
+  // 而长轮询 / SSE 又依赖 id 单调递增，自增序列正好满足。
+  const inserted = await env.DB.prepare(`
+    INSERT INTO messages (username, content, created_at, contact_type, contact_id, user_id)
+    VALUES (?, ?, ?, ?, ?, ?)
+    RETURNING id
+  `).bind(user.username, content2, nowISO, type, cid2, userId).first();
+
   const msg = {
-    id: Date.now(),
+    id: inserted ? inserted.id : null,
     username: user.username,
-    content: content.trim().slice(0, LIMITS.content),
+    content: content2,
     created_at: nowISO,
     contact_type: type,
-    contact_id: String(cid).slice(0, LIMITS.contactIdQuery),
+    contact_id: cid2,
     user_id: userId,
   };
-
-  await env.DB.prepare(`
-    INSERT INTO messages (id, username, content, created_at, contact_type, contact_id, user_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).bind(msg.id, msg.username, msg.content, msg.created_at, msg.contact_type, msg.contact_id, msg.user_id).run();
 
   return json(msg, 201);
 }
