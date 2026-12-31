@@ -28,8 +28,10 @@ YYYYMMDDHHMMSS_描述.sql
 
 ## 基线（baseline）：已冻结
 
-`20261120000000_baseline.sql` 是全量结构基线，内容全部是 `CREATE TABLE/INDEX IF NOT EXISTS`，
-**幂等**：全新库一次建出完整结构，老库重复执行也不会有副作用。
+`20261120000000_baseline.sql` 是 1.0 发布时的结构基线，内容全部是 `CREATE TABLE/INDEX IF NOT EXISTS`，
+**幂等**：全新库先由它建立基线，再按文件名顺序应用后续增量；老库重复执行基线本身不会重复建表。
+当前后续增量包括 `20261205000000_rate_limits.sql` 与 `20261226000000_messages_autoincrement.sql`。
+因此，“基线已冻结”不等于“基线单独代表当前完整结构”；当前完整结构以基线与全部已应用增量共同为准。
 
 关于基线，只有三条规则：
 

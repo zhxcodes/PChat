@@ -1,0 +1,1 @@
+import{_ as d,o as e,c as r,a3 as o}from"./chunks/framework.BO3KTxB1.js";const _=JSON.parse('{"title":"快捷键","description":"","frontmatter":{},"headers":[],"relativePath":"shortcuts.md","filePath":"shortcuts.md"}'),a={name:"shortcuts.md"};function c(h,t,n,l,i,s){return e(),r("div",null,[...t[0]||(t[0]=[o("",12)])])}const u=d(a,[["render",c]]);export{_ as __pageData,u as default};

@@ -21,7 +21,7 @@ export async function onRequestGet({ env, data }) {
     return json({ error: '实时推送未配置存储' }, 503);
   }
 
-  // 32 字节随机数（128 bit 熵），与会话 token 完全不同的命名空间
+  // 16 字节随机数（128 bit 熵），与会话 token 完全不同的命名空间
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');

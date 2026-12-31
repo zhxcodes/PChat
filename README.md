@@ -6,7 +6,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Cloudflare Pages](https://img.shields.io/badge/Cloudflare-Pages-orange)](https://pages.cloudflare.com/)
-[![Version](https://img.shields.io/badge/version-1.1.1-green)](static/update_log/1.X/1.1.md)
+[![Version](https://img.shields.io/badge/version-1.1.3-green)](update_log/1.X/1.1.md)
 
 [文档](https://bypc.us.ci/docs/) · [部署指南](https://bypc.us.ci/docs/deploy) · [数据库与迁移](https://bypc.us.ci/docs/database) · [快速上手指南](https://bypc.us.ci/docs/getting-started)
 
@@ -14,7 +14,7 @@
 
 PChat 为自托管的多用户 AI 角色对话站点，运行于 Cloudflare Pages 与 Functions。数据存储于自有 D1，缓存使用 KV，对话内容由 DeepSeek 或任意兼容 OpenAI 的接口生成。
 
-从 **1.0** 起，部署与数据库升级全部由 GitHub Actions 完成：推送代码后自动「应用 D1 迁移 → 构建 → Direct Upload 部署」，使用者不需要安装 Node.js、wrangler，也不需要执行任何 SQL。
+从 **1.0** 起，部署与数据库升级统一由 GitHub Actions 编排：推送代码后依次「检查 Pages 项目 → 按配置应用 D1 迁移 → 构建 → Direct Upload 部署」。日常使用者不需要安装 Node.js、wrangler，也不需要执行任何 SQL。未配置 `D1_DATABASE_ID` 时会明确跳过迁移，因此首次部署前应核对该 Secret。
 
 ## 功能范围
 
@@ -29,14 +29,14 @@ PChat 为自托管的多用户 AI 角色对话站点，运行于 Cloudflare Page
 
 | 路径 | 内容 |
 |---|---|
-| `static/` | 前端静态资源（登录页、聊天页、外观中心、管理后台），也是 Direct Upload 上传的目录 |
+| `static/` | 前端源码与文档发布产物（登录页、聊天页、外观中心、管理后台） |
 | `functions/` | Pages Functions，全部 `/api/*` 接口；部署时由 Wrangler 自动打包 |
-| `migrations/` | D1 迁移（基线 + 增量），由 Actions 执行并写入 `d1_migrations` 账本 |
-| `.github/workflows/deploy.yml` | 唯一部署入口：迁移 → 构建 → 部署 |
-| `package.json` | 构建脚本与依赖（`wrangler` 精确锁定 `4.166.0`） |
+| `migrations/` | D1 迁移（冻结基线 + 增量），由 Actions 按配置执行并写入 `d1_migrations` 账本 |
+| `.github/workflows/deploy.yml` | 部署入口：项目预检 → 按配置迁移 → 构建 → 部署 `dist/` |
+| `package.json` | 构建、测试与开发脚本（`wrangler` 精确锁定 `4.166.0`） |
 | `tools/` | 构建自检、本地开发辅助、文档构建、冒烟测试 |
 | `wrangler.example.toml` | 配置模板（全部占位符，不含真实 ID） |
-| `schema.sql` | 结构阅读参考，**不参与部署**，不用于初始化数据库 |
+| `schema.sql` | 当前结构阅读参考，**不参与部署**，不用于初始化数据库 |
 
 ## 部署
 
@@ -52,7 +52,7 @@ PChat 为自托管的多用户 AI 角色对话站点，运行于 Cloudflare Page
 |---|---|---|
 | `CLOUDFLARE_ACCOUNT_ID` | 是 | Cloudflare 账号 ID |
 | `CLOUDFLARE_API_TOKEN` | 是 | 自定义 API Token：`Account → 开发人员平台 → Cloudflare Pages: Edit` 与 `D1: Edit` |
-| `D1_DATABASE_ID` | 第二次部署时 | D1 数据库 ID（首次部署先不加，见下方「两次部署」） |
+| `D1_DATABASE_ID` | 正式可用前必需 | D1 数据库 ID；建议首次部署即配齐。缺失时会跳过迁移，站点尚不能登录 |
 
 可选 Variable：`PAGES_PROJECT_NAME`（默认 `pchat`），当 Cloudflare 里的 Pages 项目名不是 `pchat` 时需要设置。
 
@@ -64,18 +64,20 @@ PChat 为自托管的多用户 AI 角色对话站点，运行于 Cloudflare Page
 4. **绑定到 Pages 项目**：Settings → Bindings，绑定名必须与代码一致：
    `DB`（D1）、`CHAT_HISTORY`（KV）、`PROMPTS_KV`（KV）；可选 `AI`、`VECTORIZE`、`AE`。
 5. **运行期环境变量**：`DEEPSEEK_API_KEY`、`ADMIN_USERNAME`、`ADMIN_PASSWORD`（必需），
-   建议 `SECRET_MASTER_KEY`；可选 `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` / `ALLOWED_ORIGINS` / `AI_GATEWAY_URL`。
+   使用用户自备 Key 时必须配置 `SECRET_MASTER_KEY`；可选 `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` / `ALLOWED_ORIGINS` / `AI_GATEWAY_URL` / `CF_AIG_TOKEN` / `USE_SYSTEM_API_KEY` / `SYSTEM_KEY_RATE_LIMIT` / `AI_MOOD_MODEL`。完整说明见部署手册。
 
-### 两次部署的节奏
+### 一次完成（推荐）与分阶段诊断
 
-| 次数 | 前提 | 结果 |
+资源、绑定和运行期变量准备完成后，建议首次部署即配齐三个 Secret 并运行一次 Deploy：工作流会完成迁移、构建和发布，无需刻意先发布一个无法登录的站点。
+
+如需分阶段排查，也可以先不配置 `D1_DATABASE_ID`：
+
+| 阶段 | 配置与结果 | 验证边界 |
 |---|---|---|
-| 第 1 次 | 已配置 Account ID + API Token（未配 `D1_DATABASE_ID`） | 迁移步骤**跳过并警告**，应用照常部署：站点可打开、接口已连通，但登录会因缺少数据表报错 |
-| 第 2 次 | 补上 Secret `D1_DATABASE_ID` 后重新运行 | 迁移执行、表建好，登录正常 |
+| 应用发布诊断 | 仅配置 Account ID + API Token；迁移步骤**跳过并警告**，应用仍构建并发布 | 只能确认 Pages 项目存在、构建和发布成功，不能证明 D1 / KV 绑定或登录可用 |
+| 数据结构初始化 | 补上 `D1_DATABASE_ID` 后重新运行；基线与增量迁移按顺序执行 | 迁移成功后再验证管理员登录、角色创建与消息写入 |
 
-这样设计是为了先确认「项目功能初始化」通过（绑定、环境变量、Functions 都正常），再做「数据结构初始化」，避免一次失败全部卡住。
-
-> 若连 `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` 都没配置，工作流会直接**跳过**（deploy 作业显示为 skipped，不会失败），所以上游仓库不会因此出现红叉。
+> 若 `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` **任意一个缺失**，工作流会跳过 deploy 作业并以成功状态结束，不会执行迁移或部署。配置后应确认 Deploy 实际运行，不能仅根据“没有失败”判断已经上线。
 
 > 用户侧的全部操作都在 GitHub 网页与 Cloudflare 控制台完成；不需要 Node.js、wrangler 或任何命令行。
 
@@ -89,14 +91,18 @@ PChat 为自托管的多用户 AI 角色对话站点，运行于 Cloudflare Page
 
 ## 本地开发（可选，普通使用者可跳过）
 
-> 需要 Node.js 22 与 wrangler。日常部署不需要这一步。
+> 需要 Node.js **≥ 22.12.0**（当前锁定的 Wrangler 4.166.0 的最低版本要求）。日常部署不需要这一步。
 
 ```powershell
-npm install
+npm ci
 # 首次运行会从 wrangler.example.toml 生成本地 wrangler.toml（已被 .gitignore 忽略）
-npm run dev                  # 本地页面：http://127.0.0.1:8788
+npm run dev                  # 本地源码页面：http://127.0.0.1:8788
 npm run dev:offline          # 断网 / 连不上 Cloudflare 时使用
 npx wrangler d1 migrations apply DB --local     # 本地库建表
+npm test                     # Vitest 单元测试与源码级接口契约测试
+npm run build                # static/ → dist/（生产部署产物）
+npm --prefix docs-src ci     # 仅在构建站内手册时需要
+npm run docs:build           # 改完 docs-src/ 后重建 static/docs
 ```
 
 ## 技术栈
@@ -125,11 +131,11 @@ npx wrangler d1 migrations apply DB --local     # 本地库建表
 <details>
 <summary>架构速览</summary>
 
-- **前端**：原生 HTML / CSS / JavaScript，随仓库提供，无编译步骤；`static/` 即 Direct Upload 的产物目录。
-- **后端**：`functions/api/*` 即路由；`_middleware.js` 统一处理认证、CORS 与管理员拦截。
-- **数据**：D1 存储用户、联系人、聊天、记忆与日志；KV 存储聊天热缓存、角色提示词与限流计数。
-- **部署**：GitHub Actions 先 `wrangler d1 migrations apply`，再 `wrangler pages deploy`（Direct Upload）。
-- **AI**：调用 `/chat/completions` 流式接口；Workers AI、Vectorize、Analytics Engine 均为可选，未绑定时自动降级。
+- **前端**：原生 HTML / CSS / JavaScript 与多个全局 script，无模块打包步骤；`npm run build` 仅复制并压缩源码（`oxc-minify` / `lightningcss`）到 `dist/`，不改变资源名与顶层函数名。
+- **后端**：`functions/api/*` 即路由；`api/_middleware.js` 统一处理认证、CORS 与管理员拦截。
+- **数据**：D1 存储用户、联系人、聊天、记忆、用量与日志；KV 缓存聊天热记录、角色设定、记忆提炼进度与设置，并承担 SSE 一次性票据和 D1 限流不可用时的近似回退。
+- **部署**：GitHub Actions 预检 Pages 项目，按配置执行 `wrangler d1 migrations apply`，运行 `npm run build` 后上传 `dist/`（Direct Upload）。
+- **AI**：默认直连 `https://api.deepseek.com/v1` 的 `/chat/completions` 流式接口，也可通过 `AI_GATEWAY_URL` 使用需要可选 Bearer 鉴权的网关；用户可保存自备 Key。Workers AI、Vectorize、Analytics Engine 未绑定时对应功能降级或跳过。
 
 </details>
 
@@ -144,13 +150,13 @@ npx wrangler d1 migrations apply DB --local     # 本地库建表
 
 ## 贡献
 
-- 前端不引入构建步骤，新增脚本以 `<script>` 引入。
-- 新增接口置于 `functions/api/` 对应目录，认证交由 `_middleware.js` 处理。
-- 修改表结构：在 `migrations/` 新增 `YYYYMMDDHHMMSS_描述.sql`（幂等优先，破坏性变更走 expand-contract）；
-  `schema.sql` 仅作文档参考，同步更新即可，不需要重新生成基线。详细规则见 [migrations/README.md](migrations/README.md)。
-- 新增设置项需同步 `_lib.DEFAULT_APP_SETTINGS`、`functions/api/admin/settings.js` 的白名单与 `admin/admin.js` 的 `SETTING_LABELS`。
+- 前端不引入模块打包或运行时编译，新增脚本以普通 `<script>` 引入；`npm run build` 会压缩 `static/` 下的自写 JS/CSS 到 `dist/`，改动后需验证压缩产物。
+- 新增接口置于 `functions/api/` 对应目录，认证默认交由 `api/_middleware.js` 处理；公开接口必须显式登记并审查匿名访问风险。
+- 修改表结构：在 `migrations/` 新增 `YYYYMMDDHHMMSS_描述.sql`（幂等优先，破坏性变更走 expand-contract），同时同步 `schema.sql`；不得修改已发布的基线或历史迁移。详细规则见 [migrations/README.md](migrations/README.md)。
+- 新增设置项需同步 `_lib.DEFAULT_APP_SETTINGS`、`functions/api/admin/settings.js` 的白名单与 `static/admin/admin.js` 的 `SETTING_LABELS`；仅写入后两者之一不会被页面读写。
+- 改动后至少运行 `npm test`，涉及前端或部署时再运行 `npm run build`，手册改动后运行 `npm run docs:build`。
 - 不得将密钥、`.dev.vars`、`wrangler.toml`（含真实 ID）或个人数据提交至仓库。
 
 ## 许可证
 
-本项目基于 [GPL-3.0](LICENSE) 开源。当前版本 v1.1.1，更新记录见 [static/update_log/1.X/1.1.md](static/update_log/1.X/1.1.md)（0.x 存档在 [static/update_log/0.X/](static/update_log/0.X/)）。
+本项目基于 [GPL-3.0](LICENSE) 开源。当前版本 v1.1.3，更新记录见 [update_log/1.X/1.1.md](update_log/1.X/1.1.md)（0.x 存档在 [update_log/0.X/](update_log/0.X/)）。

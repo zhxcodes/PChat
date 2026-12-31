@@ -3,7 +3,7 @@
 // POST /api/contacts          -> 新建联系人（含 AI 角色设定写入 KV）
 // 安全：所有输入通过 ? 占位符绑定；字段长度与 AI 参数范围均受限。
 
-import { json, clamp, getUserId, LIMITS, ALLOWED_CONTACT_TYPES, MEMORY_WINDOW_MIN, MEMORY_WINDOW_MAX, MEMORY_WINDOW_DEFAULT, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT } from '../../_lib.js';
+import { json, clamp, getUserId, LIMITS, ALLOWED_CONTACT_TYPES, normalizeContactId, MEMORY_WINDOW_MIN, MEMORY_WINDOW_MAX, MEMORY_WINDOW_DEFAULT, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT } from '../../_lib.js';
 
 const CONTACT_COLUMNS = 'id, contact_type, contact_id, display_name, avatar, temperature, top_p, max_tokens, frequency_penalty, presence_penalty, memory_window, context_window, mood, mood_updated_at, intimacy, archived';
 
@@ -82,7 +82,13 @@ export async function onRequestPost({ request, env, data }) {
       return json({ error: 'contact_type 不合法' }, 400);
     }
 
-    const cid = String(contact_id).slice(0, LIMITS.contact_id);
+    // F-10：contact_id 字符集校验（与角色接口 normalizeContactId 同口径），
+    // 拒绝 /、空格、引号等会导致角色设定读不到、或拼进 HTML 属性时注入的字符。
+    const normalizedCid = normalizeContactId(contact_id);
+    if (!normalizedCid || normalizedCid.length > LIMITS.contact_id) {
+      return json({ error: 'contact_id 不合法：仅允许中英文、数字、下划线、点和连字符，最长 100 字符' }, 400);
+    }
+    const cid = normalizedCid;
     const name = String(display_name).slice(0, LIMITS.display_name);
     const tempVal = clamp(temperature, 0, 2, 0.7);
     const topPVal = clamp(top_p, 0, 1, 0.9);

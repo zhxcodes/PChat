@@ -3,7 +3,7 @@
 // 修改当前用户的名称 / 密码 / 头像（头像支持 images/xxx.png 等路径）。
 // 认证由 /api/_middleware.js 统一处理（data.userId）。
 
-import { json, getUserId, createPBKDF2Hash, verifyPassword, LIMITS } from '../../_lib.js';
+import { json, getUserId, createPBKDF2Hash, verifyPassword, constantTimeEqual, ENV_ADMIN_PROTECTED_HASH, LIMITS } from '../../_lib.js';
 
 export async function onRequestPut({ request, env, data }) {
   const userId = getUserId(data);
@@ -28,13 +28,25 @@ export async function onRequestPut({ request, env, data }) {
   ).bind(userId).first();
   if (!user) return json({ error: '用户不存在' }, 401);
 
-  const { valid } = await verifyPassword(String(current_password), user.password_hash);
+  // F-07：环境变量管理员账号（占位哈希）的登录密码来自 env.ADMIN_PASSWORD，
+  // 不能拿占位哈希做 PBKDF2 校验（否则任何修改资料/头像都会被「当前密码错误」拒绝）。
+  const isEnvAdmin = user.password_hash === ENV_ADMIN_PROTECTED_HASH;
+  let valid = false;
+  if (isEnvAdmin) {
+    const adminPassword = (env && env.ADMIN_PASSWORD) ? String(env.ADMIN_PASSWORD) : '';
+    valid = !!adminPassword && constantTimeEqual(String(current_password), adminPassword);
+  } else {
+    ({ valid } = await verifyPassword(String(current_password), user.password_hash));
+  }
   if (!valid) return json({ error: '当前密码错误' }, 401);
 
   const updates = [];
   const values = [];
 
   if (username !== undefined && username !== user.username) {
+    if (isEnvAdmin) {
+      return json({ error: '环境变量管理员账号的用户名由 ADMIN_USERNAME 管理，不能在此修改' }, 400);
+    }
     const name = String(username).trim();
     if (!name || name.length > LIMITS.display_name) {
       return json({ error: '用户名不合法' }, 400);
@@ -54,9 +66,13 @@ export async function onRequestPut({ request, env, data }) {
   }
 
   if (password !== undefined && String(password).length > 0) {
+    if (isEnvAdmin) {
+      return json({ error: '环境变量管理员密码由 ADMIN_PASSWORD 管理，不能在此修改' }, 400);
+    }
     const pwd = String(password);
-    if (pwd.length < 6 || pwd.length > 128) {
-      return json({ error: '新密码长度需在 6~128 之间' }, 400);
+    // F-07：与注册接口统一为 8~128（原实现注册 8 位、资料修改 6 位，两处规则不一致）
+    if (pwd.length < 8 || pwd.length > 128) {
+      return json({ error: '新密码长度需在 8~128 之间' }, 400);
     }
     updates.push('password_hash = ?');
     values.push(await createPBKDF2Hash(pwd));

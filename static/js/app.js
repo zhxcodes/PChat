@@ -5,6 +5,14 @@ let receiveMode = localStorage.getItem('receiveMode') || 'sse';
 let eventSource = null;
 let pollInterval = null;
 let longPollActive = false;
+let longPollLastId = 0; // F-02：长轮询独立游标（不再每轮从 DOM 末尾取临时 id）
+// R-13：长/短轮询的代次与在途请求中止器。切换联系人 / 切换模式 / 停止接收器后
+// 旧请求必须作废（不能再写共享游标或再调度下一轮），否则会与新循环并存互相覆盖。
+let longPollGeneration = 0;
+let longPollAbort = null;
+let longPollCursorKnown = false;
+let shortPollGeneration = 0;
+let shortPollAbort = null;
 let scrollPending = false;
 let lastChatScrollTop = 0;      // 上一次聊天区滚动位置（判断是否在向上滚）
 let earlierLoadTimer = null;    // 顶部触发「加载更早」的防抖定时器
@@ -424,6 +432,7 @@ function renderMessages(messages, resolveSender) {
             created_at: msg.timestamp || msg.created_at || new Date().toISOString(),
             id: msg.id || undefined,
             kind: msg.kind, // 导演词行 → 特别气泡
+            edited: msg.edited, // F-13：历史接口返回的「已编辑」标记（刷新后仍显示）
         }, senderName, labelText);
         if (!visible) el.classList.add('ai-version-hidden');
         el.dataset.msgKey = key; // 供 capDomMessages 裁节点时同步清 renderedMsgKeys（P2-1）
@@ -844,6 +853,10 @@ function updateAIMessage(element, content, isComplete = false) {
         if (isComplete) {
             textDiv.innerHTML = renderMarkdown(content);
             element.dataset.rawContent = content !== undefined && content !== null ? String(content) : '';
+            // F-06：回复完成后按真实 id 登记原文（供引用预览使用）
+            if (element.dataset && element.dataset.id && typeof messageTextById !== 'undefined') {
+                messageTextById.set(Number(element.dataset.id), element.dataset.rawContent);
+            }
         } else {
             textDiv.textContent = content;
         }
@@ -1026,11 +1039,13 @@ function selectContact(contact) {
         receiveMode = localStorage.getItem('receiveMode') || 'sse';
         if (currentModeDisplay) currentModeDisplay.textContent = receiveMode;
         statusSpan.textContent = `模式: ${receiveMode}`;
-        switchReceiveMode(receiveMode);
+        // R-13：不在这里立刻启动接收器 —— 此时聊天框刚被清空、历史还没回来，
+        // 长轮询会以 lastId=0 拉到该联系人的最旧消息。等 loadMessagesForContact 加载完历史，
+        // 用服务端历史里的最大 id 作为初始游标后再启动（见 activateReceiver）。
     }
-    
-    // 加载历史消息
-    loadMessagesForContact(contact);
+
+    // 加载历史消息（加载完成后启动接收器）
+    loadMessagesForContact(contact, { activateReceiver: true });
 
     // 恢复该联系人的输入草稿（第 27 项）
     if (typeof restoreDraft === 'function') restoreDraft();
@@ -1079,6 +1094,50 @@ function matchServerMessage(pool, content, timestamp, used) {
     return best;
 }
 
+// F-06：AI 流结束服务端回传本轮真实 id（SSE 自定义事件 dsh_saved）后立即回填：
+// 修复「新消息在收藏 / 表情回应 / 引用 / 编辑 / 删除时拿 Date.now() 临时 id 调接口」的问题。
+function applySavedTurnIds(saved, aiMsgDiv, userDiv, aiTempId, contactIdAtStart) {
+    if (!saved) return;
+    const savedUserId = Number(saved.user);
+    if (savedUserId > 0 && userDiv) {
+        const oldKey = userDiv.dataset.msgKey;
+        if (oldKey && typeof renderedMsgKeys !== 'undefined') renderedMsgKeys.delete(oldKey);
+        userDiv.dataset.id = String(savedUserId);
+        userDiv.dataset.msgKey = String(savedUserId);
+        if (typeof renderedMsgKeys !== 'undefined') renderedMsgKeys.add(String(savedUserId));
+        if (typeof messageTextById !== 'undefined') {
+            messageTextById.set(savedUserId, userDiv.dataset.rawContent || '');
+        }
+    }
+    const savedAssistantId = Number(saved.assistant);
+    if (savedAssistantId > 0 && aiMsgDiv) {
+        aiMsgDiv.dataset.id = String(savedAssistantId);
+        delete aiMsgDiv.dataset.tempId;
+        if (typeof pendingAiReplies !== 'undefined') pendingAiReplies.delete(String(aiTempId));
+    }
+    // 本地缓存里的用户消息同步改成真实 id（AI 回复此时还没写入缓存，流结束后直接用真实 id）
+    if (savedUserId > 0 && userDiv && contactIdAtStart) {
+        try {
+            const cacheKey = `pchat_history_${contactIdAtStart}`;
+            const rawCache = localStorage.getItem(cacheKey);
+            if (rawCache) {
+                const data = JSON.parse(rawCache);
+                const msgs = Array.isArray(data.messages) ? data.messages : [];
+                const content = userDiv.dataset.rawContent || '';
+                for (let i = msgs.length - 1; i >= 0; i--) {
+                    if (msgs[i].role === 'user' && msgs[i].content === content
+                        && String(msgs[i].id) !== String(savedUserId)) {
+                        msgs[i].id = savedUserId;
+                        break;
+                    }
+                }
+                localStorage.setItem(cacheKey, JSON.stringify(data));
+            }
+        } catch (e) { /* 缓存写入失败不影响内存态 */ }
+    }
+    if (typeof refreshFavoriteMarks === 'function') refreshFavoriteMarks();
+}
+
 // 把 DOM 上带临时 id 的 AI 回复回填为服务端真实 id（messages：服务端历史，升序）
 function backfillServerIds(messages) {
     if (!chatBox || !Array.isArray(messages) || messages.length === 0) return;
@@ -1114,8 +1173,11 @@ function backfillServerIds(messages) {
 }
 
 // ======================== 加载联系人历史消息（增量渲染） ========================
-async function loadMessagesForContact(contact) {
+async function loadMessagesForContact(contact, opts) {
   if (!getAuthToken() || !contact) return;
+  const activateReceiver = !!(opts && opts.activateReceiver === true);
+  // 服务端历史（只在成功拿到时赋值）；加载完成后作为长/短轮询初始游标的基准
+  let loadedMessages = null;
 
   // 切换联系人：重置增量渲染状态
   resetMessageRenderState();
@@ -1155,9 +1217,9 @@ async function loadMessagesForContact(contact) {
   try {
     let url;
     if (contact.contact_type === 'ai') {
-      url = `/api/ai/history?contact=${contact.contact_id}`;
+      url = `/api/ai/history?contact=${encodeURIComponent(contact.contact_id)}`;
     } else {
-      url = `/api/messages?contact_type=${contact.contact_type}&contact_id=${contact.contact_id}`;
+      url = `/api/messages?contact_type=${encodeURIComponent(contact.contact_type)}&contact_id=${encodeURIComponent(contact.contact_id)}`;
     }
     const res = await fetchWithAuth(url);
     const data = await res.json();
@@ -1166,6 +1228,7 @@ async function loadMessagesForContact(contact) {
     if (currentContact !== contact) return;
 
     const serverMessages = Array.isArray(data) ? data : (data.messages || []);
+    loadedMessages = serverMessages;
 
     // 更新本地缓存
     localStorage.setItem(cacheKey, JSON.stringify({
@@ -1228,6 +1291,13 @@ async function loadMessagesForContact(contact) {
       }
     }
   }
+
+  // R-13：历史加载完成（或失败）后再启动接收器：长/短轮询的初始游标直接取服务端历史里的
+  // 最大消息 id（失败时 loadedMessages 为 null → 长轮询走服务端 init 基准），
+  // 不再依赖此刻可能还空着的 DOM。
+  if (activateReceiver) {
+    activateReceiverAfterHistory(contact, loadedMessages);
+  }
 }
 
 // ======================== 加载更早的 AI 历史（滚动到顶部触发） ========================
@@ -1240,7 +1310,7 @@ async function loadEarlierHistory() {
   loadingEarlier = true;
   try {
     const nextPage = historyPage + 1;
-    const res = await fetchWithAuth(`/api/ai/history?contact=${currentContact.contact_id}&page=${nextPage}`);
+    const res = await fetchWithAuth(`/api/ai/history?contact=${encodeURIComponent(currentContact.contact_id)}&page=${nextPage}`);
     const data = await res.json();
     const messages = data.messages || [];
     historyTotalPages = data.totalPages || historyTotalPages;
@@ -1268,6 +1338,7 @@ async function loadEarlierHistory() {
           username: msg.role === 'user' ? (currentUser?.username || currentContact.display_name) : currentContact.display_name,
           created_at: msgTime || new Date().toISOString(),
           id: msg.id || undefined,
+          edited: msg.edited, // F-13：翻页加载的历史同样保留已编辑标记
         }, senderName, labelText);
         el.dataset.msgKey = key; // 供 capDomMessages 裁节点时同步清 renderedMsgKeys（P2-1）
         frag.appendChild(el);
@@ -1307,12 +1378,19 @@ const LONG_POLL_GAP_MS = 1000;   // 长轮询：收到响应后的最小间隔�
 
 function stopAllReceivers() {
     sseGeneration += 1;
+    // R-13：长/短轮询同样有代次和在途请求中止器；停止后旧响应一律作废
+    longPollGeneration += 1;
+    shortPollGeneration += 1;
+    if (longPollAbort) { try { longPollAbort.abort(); } catch (_) {} longPollAbort = null; }
+    if (shortPollAbort) { try { shortPollAbort.abort(); } catch (_) {} shortPollAbort = null; }
+    longPollCursorKnown = false;
     if (eventSource) { eventSource.close(); eventSource = null; }
     if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null; }
     if (sseModeSwitchTimer) { clearTimeout(sseModeSwitchTimer); sseModeSwitchTimer = null; }
     sseRetryCount = 0;
     if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
     if (longPollActive) longPollActive = false;
+    longPollLastId = 0;
     if (aiStreamReader) { 
         aiStreamReader.cancel(); 
         aiStreamReader = null; 
@@ -1379,67 +1457,174 @@ function scheduleSseReconnect(gen = sseGeneration) {
     }, delay);
 }
 
-function startShortPolling() {
-    let lastTime = new Date().toISOString();
+// R-13 / R-14：轮询游标辅助
+// 当前已渲染消息中的最大真实 id（排除未落库的 Date.now() 临时 id）。
+// 只用于用户手动切换轮询模式时兜底；首次进入 / 切换联系人则使用服务端历史的最大 id。
+function getMaxRenderedMessageId() {
+    let max = 0;
+    if (chatBox) {
+        chatBox.querySelectorAll('.message[data-id]').forEach(el => {
+            const n = Number(el.dataset.id);
+            if (Number.isInteger(n) && n > max && n < 1e11) max = n;
+        });
+    }
+    return max;
+}
+
+// 从服务端历史消息列表里取最大消息 id（空列表 → 0，表示该联系人当前确实没有消息）
+function getMaxMessageIdFromList(messages) {
+    let max = 0;
+    if (Array.isArray(messages)) {
+        for (const m of messages) {
+            const n = Number(m && m.id);
+            if (Number.isInteger(n) && n > max && n < 1e11) max = n;
+        }
+    }
+    return max;
+}
+
+function startReceiverForMode(mode, seedLastId) {
+    if (mode === 'sse') startSSE();
+    else if (mode === 'short') startShortPolling(seedLastId);
+    else if (mode === 'long') startLongPolling(seedLastId);
+}
+
+// R-13：历史加载完成后启动接收器。
+// 先 stopAllReceivers 清掉可能已在跑的循环（加载期间用户手动切过模式的情况），
+// 再用服务端历史的最大 id 作为长/短轮询初始游标；历史加载失败（serverMessages=null）时传 null，
+// 由 startLongPolling 走「游标未知 → 服务端 init 基准」分支，不会把最旧消息当新消息推。
+function activateReceiverAfterHistory(contact, serverMessages) {
+    if (!contact || contact.contact_type === 'ai') return;
+    if (currentContact !== contact) return;
+    stopAllReceivers();
+    const mode = receiveMode || 'sse';
+    const hasServerHistory = Array.isArray(serverMessages);
+    const seedLastId = hasServerHistory ? getMaxMessageIdFromList(serverMessages) : null;
+    startReceiverForMode(mode, seedLastId);
+    statusSpan.textContent = `模式: ${mode}`;
+    if (currentModeDisplay) currentModeDisplay.textContent = mode;
+    document.querySelectorAll('.mode-options .settings-option-btn').forEach(btn => {
+        if (btn.dataset.mode === mode) btn.classList.add('active');
+        else btn.classList.remove('active');
+    });
+}
+
+function startShortPolling(seedLastId) {
+    const gen = ++shortPollGeneration;
+    // R-14：游标只用服务端消息 id（AUTOINCREMENT 单调递增），不再用浏览器时钟
+    // new Date() 初始化 —— 浏览器时钟比服务端快时，服务端之后写入的消息会被 createdAt 条件永久过滤。
+    const hasSeed = typeof seedLastId === 'number' && Number.isFinite(seedLastId) && seedLastId >= 0;
+    let lastId = hasSeed ? seedLastId : getMaxRenderedMessageId();
     pollInterval = setInterval(async () => {
+        if (gen !== shortPollGeneration) return;
         if (document.hidden) return; // 页面不可见时不发请求
+        // F-02：AI 会话不走 messages 表；没有当前联系人时不轮询
+        const contact = currentContact;
+        if (!contact || contact.contact_type === 'ai') return;
+        if (shortPollAbort) { try { shortPollAbort.abort(); } catch (_) {} }
+        const ac = (typeof AbortController === 'function') ? new AbortController() : null;
+        shortPollAbort = ac;
         try {
             // 修复（P2-1）：必须带认证，否则中间件直接 401（切到短轮询就收不到消息）
-            const res = await fetchWithAuth(`/api/messages?since=${encodeURIComponent(lastTime)}`);
+            // F-02 / R-14：带当前联系人 + 纯 ID 游标（since_id）；不再传浏览器时间 since。
+            const url = `/api/messages?contact_type=${encodeURIComponent(contact.contact_type)}`
+                + `&contact_id=${encodeURIComponent(contact.contact_id)}`
+                + `&since_id=${lastId}`;
+            const res = await fetchWithAuth(url, ac ? { signal: ac.signal } : {});
+            if (gen !== shortPollGeneration) return;
             const msgs = await res.json();
+            if (gen !== shortPollGeneration || currentContact !== contact) return;
             if (Array.isArray(msgs) && msgs.length) {
                 msgs.forEach(msg => {
-                    // P0-2：只显示当前联系人的消息（服务端按 user_id 推送所有联系人）
                     if (currentContact && msg.contact_id === currentContact.contact_id) {
                         renderMessage(msg);
                     }
+                    const n = Number(msg && msg.id);
+                    if (Number.isInteger(n) && n > lastId) lastId = n;
                 });
-                lastTime = msgs[msgs.length - 1].created_at;
             }
         } catch (err) {
+            if (gen !== shortPollGeneration) return; // 已停用 / 切换联系人：忽略在途请求
+            if (err && err.name === 'AbortError') return;
             if (err && (err.message === '未授权' || err.message === '未登录')) {
                 if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
             }
+        } finally {
+            if (shortPollAbort === ac) shortPollAbort = null;
         }
     }, 3000);
 }
 
-async function longPollLoop() {
-    if (!longPollActive) return;
+async function longPollLoop(gen) {
+    if (gen !== longPollGeneration || !longPollActive) return;
     // 修复（P2-4）：页面隐藏时暂停，避免后台标签页持续读放大
     if (document.hidden) {
-        setTimeout(longPollLoop, LONG_POLL_GAP_MS);
+        setTimeout(() => longPollLoop(gen), LONG_POLL_GAP_MS);
         return;
     }
-    const lastMsg = document.querySelector('.message:last-child');
-    const lastId = lastMsg ? parseInt(lastMsg.dataset.id) : 0;
+    const contact = currentContact;
+    if (!contact || contact.contact_type === 'ai') {
+        setTimeout(() => longPollLoop(gen), LONG_POLL_GAP_MS);
+        return;
+    }
+    if (longPollAbort) { try { longPollAbort.abort(); } catch (_) {} }
+    const ac = (typeof AbortController === 'function') ? new AbortController() : null;
+    longPollAbort = ac;
     try {
-        const res = await fetchWithAuth(`/api/messages/long-poll?lastId=${lastId}`);
+        // F-02 / R-13：游标独立维护、按当前联系人过滤；游标未知时不传 lastId，
+        // 服务端返回当前最大 id 的基准（init），不会把最旧消息当新消息推给前端。
+        let url = `/api/messages/long-poll?contact_type=${encodeURIComponent(contact.contact_type)}`
+            + `&contact_id=${encodeURIComponent(contact.contact_id)}`;
+        if (longPollCursorKnown) url += `&lastId=${longPollLastId}`;
+        const res = await fetchWithAuth(url, ac ? { signal: ac.signal } : {});
+        // R-13：切换联系人 / 切换模式 / 停止接收器后，旧的在途请求必须作废，
+        // 不能写共享游标、不能渲染到新会话、也不能再安排下一轮（否则两条循环并存）。
+        if (gen !== longPollGeneration || !longPollActive || currentContact !== contact) return;
         const data = await res.json();
-        if (data && !data.timeout && data.id) {
-            // P0-2：长轮询同样只显示当前联系人
+        if (gen !== longPollGeneration || !longPollActive || currentContact !== contact) return;
+        if (data && data.init) {
+            longPollLastId = Number(data.cursor) || 0;
+            longPollCursorKnown = true;
+        } else if (data && !data.timeout && data.id) {
+            if (Number(data.id) > longPollLastId) longPollLastId = Number(data.id);
+            // P0-2：兜底只显示当前联系人
             if (currentContact && data.contact_id === currentContact.contact_id) {
                 renderMessage(data);
             }
         }
     } catch (err) {
+        if (gen !== longPollGeneration || !longPollActive) return;
+        if (err && err.name === 'AbortError') return;
         if (err && (err.message === '未授权' || err.message === '未登录')) {
             longPollActive = false;
             return;
         }
         console.error('长轮询错误:', err);
+    } finally {
+        if (longPollAbort === ac) longPollAbort = null;
     }
-    if (longPollActive) {
+    if (gen === longPollGeneration && longPollActive) {
         // 修复（P2-4）：服务端已做 25 秒长轮询，前端收到响应后再等至少 1 秒，
         // 不再每 500ms 空转（原实现等于每秒两次额外请求）。
-        setTimeout(longPollLoop, LONG_POLL_GAP_MS);
+        setTimeout(() => longPollLoop(gen), LONG_POLL_GAP_MS);
     }
 }
 
-function startLongPolling() {
+function startLongPolling(seedLastId) {
     if (longPollActive) return;
+    const gen = ++longPollGeneration;
     longPollActive = true;
-    longPollLoop();
+    // R-13：初始游标优先用服务端历史的最大消息 id（activateReceiverAfterHistory 传入，0 是合法值）；
+    // 手动切换模式时回退到已渲染消息的最大真实 id；都拿不到（cursor 未知）时首次请求不带 lastId，
+    // 由服务端返回 { init, cursor } 基准。绝不从 lastId=0 直接把最旧消息当新消息拉下来。
+    if (typeof seedLastId === 'number' && Number.isFinite(seedLastId) && seedLastId >= 0) {
+        longPollLastId = seedLastId;
+        longPollCursorKnown = true;
+    } else {
+        longPollLastId = getMaxRenderedMessageId();
+        longPollCursorKnown = longPollLastId > 0;
+    }
+    longPollLoop(gen);
 }
 
 function switchReceiveMode(mode) {
@@ -1457,9 +1642,7 @@ function switchReceiveMode(mode) {
     sseModeSwitchTimer = setTimeout(() => {
         sseModeSwitchTimer = null;
         if (gen !== sseGeneration) return; // 期间又切了联系人 / 模式（P1-1）
-        if (mode === 'sse') startSSE();
-        else if (mode === 'short') startShortPolling();
-        else if (mode === 'long') startLongPolling();
+        startReceiverForMode(mode);
         statusSpan.textContent = `模式: ${mode}`;
         if (currentModeDisplay) currentModeDisplay.textContent = mode;
         document.querySelectorAll('.mode-options .settings-option-btn').forEach(btn => {
@@ -1614,6 +1797,7 @@ async function sendAIMessage(content, options = {}) {
     let fullReply = '';
     let lastFinishReason = null;
     let streamDone = false;
+    let savedTurnIds = null; // F-06：服务端回传的本轮真实 id（用户消息 / AI 回复）
 
     // ---- 打字机效果（第 19 项）：按字符逐字显示，速度略慢于真实阅读速度 ----
     const TYPING_MS = 30;          // 每 tick 间隔
@@ -1713,6 +1897,11 @@ async function sendAIMessage(content, options = {}) {
                             showToast('🛑 安全词已触发，已中止角色扮演', 'info');
                             addSystemMessage('安全词已触发：本次回复已切换为冷静、中性的语气');
                         }
+                        // F-06：本轮落库后服务端回传的真实 id → 立即回填 DOM / 缓存
+                        if (json.dsh_saved) {
+                            savedTurnIds = json.dsh_saved;
+                            applySavedTurnIds(json.dsh_saved, aiMsgDiv, userDiv, aiTempId, contactIdAtStart);
+                        }
                         if (json.choices && json.choices[0].finish_reason) {
                             lastFinishReason = json.choices[0].finish_reason;
                         }
@@ -1735,6 +1924,10 @@ async function sendAIMessage(content, options = {}) {
         if (lineBuffer.trim() && lineBuffer.startsWith('data: ')) {
             try {
                 const json = JSON.parse(lineBuffer.slice(6));
+                if (json.dsh_saved) {
+                    savedTurnIds = json.dsh_saved;
+                    applySavedTurnIds(json.dsh_saved, aiMsgDiv, userDiv, aiTempId, contactIdAtStart);
+                }
                 if (json.choices && json.choices[0].finish_reason) {
                     lastFinishReason = json.choices[0].finish_reason;
                 }
@@ -1761,13 +1954,14 @@ async function sendAIMessage(content, options = {}) {
         }
 
         // 保存到本地缓存（继续/重新生成模式同样保存续写结果；按发送时的联系人写入，防止串会话）
-        // local: true —— 这里的 id 只是客户端临时 id，下次加载时由服务端历史回填真实 id
+        // F-06：已收到 dsh_saved（真实 id）时直接用真实 id 写缓存；否则用临时 id 等 backfillServerIds 回填
+        const savedAssistantId = (savedTurnIds && Number(savedTurnIds.assistant)) || 0;
         const aiMsg = {
             role: 'assistant',
             content: fullReply,
             timestamp: new Date().toISOString(),
-            id: aiTempId,
-            local: true
+            id: savedAssistantId || aiTempId,
+            local: !savedAssistantId
         };
         appendChatMessageCache(contactIdAtStart, aiMsg);
 
@@ -1776,7 +1970,8 @@ async function sendAIMessage(content, options = {}) {
 
         // Bug 3：登记「临时 id → 内容/时间戳」，供 backfillServerIds 匹配服务端真实 id。
         // 只在流式成功且仍停留在同一会话、且确实有回复时登记：断网/失败不会留下残留。
-        if (fullReply) {
+        // F-06：已经拿到真实 id 时无需再走临时 id 回填。
+        if (fullReply && !savedAssistantId) {
             pendingAiReplies.set(String(aiTempId), { content: fullReply, timestamp: aiMsg.timestamp });
         }
 
@@ -1981,11 +2176,28 @@ async function editAIMessage(div, contactId, role = 'assistant') {
     const doSave = async () => {
         const newContent = textarea.value.trim();
         if (!newContent) { showToast('内容不能为空', 'error'); return; }
+        if (isDirector) {
+            // F-08：导演词不落库（仅当前会话临时展示）→ 编辑只更新当前气泡，不调服务端；
+            // 否则无 id 会回退命中「该角色最新一条消息」，把正常消息改坏。
+            div.classList.remove('editing');
+            textarea.remove();
+            btnRow.remove();
+            textDiv.textContent = newContent;
+            div.dataset.rawContent = newContent;
+            bubble.appendChild(textDiv);
+            showToast('已保存（导演词仅本次会话有效）', 'success');
+            return;
+        }
         saveBtn.disabled = true;
         saveBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 保存中...';
         try {
-            // 按消息 id 精确定位（导演词等任意消息均可编辑；无 id 时回退到该角色最新一条）
-            const msgId = div.dataset.id && /^\d+$/.test(div.dataset.id) ? div.dataset.id : '';
+            // 按消息 id 精确定位（无 id 时回退到该角色最新一条）
+            // F-06：AI 实时回复在回填前可能没有真实 id，先按内容回查，避免保存改错消息
+            let msgId = div.dataset.id && /^\d+$/.test(div.dataset.id) ? div.dataset.id : '';
+            if (!msgId && typeof resolveMessageId === 'function') {
+                const resolved = await resolveMessageId(div, currentContact || { contact_type: 'ai', contact_id: contactId });
+                if (resolved) { msgId = String(resolved); div.dataset.id = msgId; }
+            }
             const editUrl = `/api/ai/message?contact=${encodeURIComponent(contactId)}&role=${role}` + (msgId ? `&id=${msgId}` : '');
             const res = await fetchWithAuth(editUrl, {
                 method: 'PUT',
@@ -2238,7 +2450,7 @@ function loadLoginPage() {
     
     loginBtn.addEventListener('click', async () => {
         const username = document.getElementById('login-username').value.trim();
-        const password = document.getElementById('login-password').value.trim();
+        const password = document.getElementById('login-password').value; // F-07：密码不去首尾空格，与注册/登录后端一致
         if (!username || !password) await showAlert('请输入用户名和密码');
         
         showLoading(loginBtn, '登录中...');
@@ -2582,9 +2794,9 @@ async function forceSync() {
     if (currentContact) {
       let url;
       if (currentContact.contact_type === 'ai') {
-        url = `/api/ai/history?contact=${currentContact.contact_id}&t=${Date.now()}`;
+        url = `/api/ai/history?contact=${encodeURIComponent(currentContact.contact_id)}&t=${Date.now()}`;
       } else {
-        url = `/api/messages?contact_type=${currentContact.contact_type}&contact_id=${currentContact.contact_id}&t=${Date.now()}`;
+        url = `/api/messages?contact_type=${encodeURIComponent(currentContact.contact_type)}&contact_id=${encodeURIComponent(currentContact.contact_id)}&t=${Date.now()}`;
       }
       const historyRes = await fetchWithAuth(url);
       const data = await historyRes.json();
@@ -2619,7 +2831,7 @@ async function forceSync() {
     // 3. 如果是 AI 角色，同步角色设定（KV）
     if (currentContact && currentContact.contact_type === 'ai') {
       // 同步 Meta
-      const metaRes = await fetchWithAuth(`/api/role/${currentContact.contact_id}/meta?t=${Date.now()}`);
+      const metaRes = await fetchWithAuth(`/api/role/${encodeURIComponent(currentContact.contact_id)}/meta?t=${Date.now()}`);
       const meta = await metaRes.json();
       const cached = getContactsCache();
       if (cached) {
@@ -2632,7 +2844,7 @@ async function forceSync() {
       }
 
       // 同步 Prompt（仅触发，无需存储）
-      await fetchWithAuth(`/api/role/${currentContact.contact_id}/prompt?t=${Date.now()}`);
+      await fetchWithAuth(`/api/role/${encodeURIComponent(currentContact.contact_id)}/prompt?t=${Date.now()}`);
     }
 
     lastSyncTime = Date.now();

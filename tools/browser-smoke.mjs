@@ -14,7 +14,7 @@
 //   可选环境变量：
 //     PCHAT_URL    本地服务地址（默认 http://127.0.0.1:8788）
 //     CHROME_PATH  Chrome 可执行文件路径
-//     SMOKE_USER / SMOKE_PASS 登录账号（默认 admin / admin123）
+//     SMOKE_USER / SMOKE_PASS 登录账号（必填；未设置时脚本报错退出，不提供默认口令）
 //
 // 说明：只依赖 Node 内置能力（fetch + WebSocket + child_process），
 //       不需要安装 puppeteer / playwright。

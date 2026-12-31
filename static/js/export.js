@@ -88,9 +88,16 @@
             const params = new URLSearchParams({ contact: contactId, format });
             const s = startEl && startEl.value ? startEl.value : '';
             const e = endEl && endEl.value ? endEl.value : '';
-            // 结束日期含当天：补到 23:59:59
-            if (s) params.set('start', `${s}T00:00:00`);
-            if (e) params.set('end', `${e}T23:59:59`);
+            // F-12：按浏览器本地时区把所选日期换算成 UTC ISO 再传给后端（后端按 UTC 比较 created_at），
+            // 否则 UTC+8 下「本地 00:00~24:00」会被当成 UTC 时段，按天导出边界偏移 8 小时。
+            if (s) {
+                const d = new Date(`${s}T00:00:00`);
+                if (!isNaN(d.getTime())) params.set('start', d.toISOString());
+            }
+            if (e) {
+                const d = new Date(`${e}T23:59:59`);
+                if (!isNaN(d.getTime())) params.set('end', d.toISOString());
+            }
             const token = (typeof getAuthToken === 'function') ? getAuthToken() : sessionStorage.getItem('token');
             // 下载需要带 Authorization，用 fetch + blob 触发下载
             fetch(`/api/ai/export?${params.toString()}`, {

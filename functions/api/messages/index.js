@@ -14,6 +14,9 @@ export async function onRequestGet({ request, env, data }) {
   const contactType = url.searchParams.get('contact_type');
   const contactId = url.searchParams.get('contact_id');
   const since = url.searchParams.get('since');
+  const sinceIdRaw = url.searchParams.get('since_id');
+  const hasSinceId = sinceIdRaw !== null && sinceIdRaw !== '';
+  const sinceId = parseInt(sinceIdRaw || '0', 10) || 0;
 
   // 参数全部通过 ? 占位符绑定，杜绝 SQL 注入
   let query = `
@@ -23,15 +26,25 @@ export async function onRequestGet({ request, env, data }) {
   `;
   const params = [userId, contactType || 'user', contactId || 'default'];
 
-  if (since) {
-    query += ' AND created_at > ? ORDER BY created_at ASC';
-    params.push(since);
+  let ascending = false;
+  if (hasSinceId) {
+    // R-14：短轮询只用服务端消息 id 作为游标（AUTOINCREMENT 单调递增），
+    // 不再依赖浏览器时钟 / created_at 字符串比较（客户端时钟偏快会永久漏消息）。
+    query += ' AND id > ? ORDER BY id ASC LIMIT 100';
+    params.push(Math.max(0, sinceId));
+    ascending = true;
+  } else if (since) {
+    // 兼容旧客户端：仍支持 created_at + since_id 复合游标（升序返回，同一毫秒按 id 打破平局）
+    query += ' AND (created_at > ? OR (created_at = ? AND id > ?)) ORDER BY created_at ASC, id ASC LIMIT 100';
+    params.push(since, since, sinceId);
+    ascending = true;
   } else {
-    query += ' ORDER BY created_at DESC LIMIT 100';
+    query += ' ORDER BY created_at DESC, id DESC LIMIT 100';
   }
 
   const rows = await env.DB.prepare(query).bind(...params).all();
-  return json((rows.results || []).reverse());
+  const list = rows.results || [];
+  return json(ascending ? list : list.reverse());
 }
 
 export async function onRequestPost({ request, env, data }) {

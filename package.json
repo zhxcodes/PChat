@@ -1,6 +1,6 @@
 {
   "name": "pchat",
-  "version": "1.1.1",
+  "version": "1.1.3",
   "private": true,
   "scripts": {
     "build": "node tools/pages-build.mjs",
@@ -8,7 +8,11 @@
     "dev": "wrangler pages dev static --port 8788",
     "dev:offline": "node tools/dev-offline.mjs",
     "smoke": "node tools/browser-smoke.mjs",
+    "docs:dev": "node tools/build-docs.mjs dev",
+    "docs:build": "node tools/build-docs.mjs build",
     "snapshot": "node tools/snapshot.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "check:size": "node tools/check-file-size.mjs",
     "check:size:strict": "node tools/check-file-size.mjs --strict",
     "audit:lighthouse": "npx --yes @lhci/cli@0.15.1 autorun --config=./lighthouserc.json"
@@ -16,6 +20,7 @@
   "devDependencies": {
     "lightningcss": "^1.33.0",
     "oxc-minify": "^0.164.0",
+    "vitest": "^5.1.2",
     "wrangler": "4.166.0"
   },
   "allowScripts": {

@@ -9,4 +9,4 @@
 // update_log/<大版本>.X/<小版本>.md 与 static/update_log/ 下同结构副本（补丁追加到所属小版本文件）
 // （features.js 里保留了兜底值，老页面漏引本文件也不会显示 undefined）
 // ============================================================
-window.APP_VERSION = '1.1.1';
+window.APP_VERSION = '1.1.3';

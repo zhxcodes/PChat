@@ -5,7 +5,7 @@
 // 强制提炼：POST /api/memory/extract?contact=xxx（见同目录 extract.js）
 // 认证由 /api/_middleware.js 统一处理（data.userId）
 
-import { json, getUserId, LIMITS, deleteMemoryVectors, requireFeature } from '../../_lib.js';
+import { json, getUserId, LIMITS, deleteMemoryVectors, upsertMemoryVector, requireFeature } from '../../_lib.js';
 
 export async function onRequestGet({ request, env, data }) {
   const userId = getUserId(data);
@@ -46,6 +46,14 @@ export async function onRequestPost({ request, env, data }) {
   const result = await env.DB.prepare(
     'INSERT INTO memories (user_id, contact_id, content) VALUES (?, ?, ?) RETURNING id, content, created_at'
   ).bind(userId, contact, content).first();
+
+  // F-03：手动新增的记忆同样写入向量（未绑定 Vectorize 时内部自动跳过），
+  // 否则绑定向量服务后手动添加的记忆不参与语义召回。
+  if (result && result.id) {
+    try {
+      await upsertMemoryVector(env, userId, contact, result.id, result.content || content);
+    } catch (e) { /* 向量失败不影响已入库的记忆 */ }
+  }
 
   return json(result, 201);
 }

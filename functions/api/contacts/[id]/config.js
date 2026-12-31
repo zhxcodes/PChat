@@ -26,11 +26,14 @@ export async function onRequestPut({ request, env, data, params }) {
   const memWindowVal = Math.round(clamp(memory_window, MEMORY_WINDOW_MIN, MEMORY_WINDOW_MAX, MEMORY_WINDOW_DEFAULT));
   const ctxWindowVal = Math.round(clamp(context_window, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT));
 
-  await env.DB.prepare(
+  // F-11：UPDATE ... RETURNING id，不存在（或不属于当前用户）时返回 404，不再 200 + null。
+  const saved = await env.DB.prepare(
     `UPDATE contacts
      SET temperature = ?, top_p = ?, max_tokens = ?, frequency_penalty = ?, presence_penalty = ?, memory_window = ?, context_window = ?
-     WHERE id = ? AND user_id = ?`
-  ).bind(temperatureVal, topPVal, maxTokensVal, freqPenaltyVal, presPenaltyVal, memWindowVal, ctxWindowVal, id, userId).run();
+     WHERE id = ? AND user_id = ?
+     RETURNING id`
+  ).bind(temperatureVal, topPVal, maxTokensVal, freqPenaltyVal, presPenaltyVal, memWindowVal, ctxWindowVal, id, userId).first();
+  if (!saved) return json({ error: '联系人不存在' }, 404);
 
   const updated = await env.DB.prepare(
     `SELECT id, contact_type, contact_id, display_name, avatar,

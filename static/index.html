@@ -541,6 +541,10 @@
                 <div id="clear-history-list" class="clear-history-list">
                     <!-- 消息列表动态生成 -->
                 </div>
+                <!-- F-13：面板默认只加载最近 600 条，更早的消息可点此继续加载 -->
+                <div class="clear-history-more-wrap">
+                    <button type="button" class="btn-secondary" id="clear-history-more" style="display:none;">加载更早的消息</button>
+                </div>
                 <div class="form-actions">
                     <button class="btn-secondary" id="cancel-clear-history">取消</button>
                     <button class="btn-danger" id="confirm-clear-history">

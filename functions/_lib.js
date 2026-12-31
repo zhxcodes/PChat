@@ -180,7 +180,8 @@ export async function loadChatHistory(env, userId, contact) {
   let messages = [];
   try {
     const rows = await env.DB.prepare(
-      `SELECT id, role, content, kind, reply_to, created_at as timestamp
+      `SELECT id, role, content, kind, reply_to, created_at as timestamp,
+              EXISTS(SELECT 1 FROM message_edits e WHERE e.message_id = chat_history.id) AS edited
        FROM chat_history
        WHERE user_id = ? AND contact_id = ? AND (kind IS NULL OR kind != 'director')
        GROUP BY role, content, created_at
@@ -208,7 +209,8 @@ export async function loadChatHistory(env, userId, contact) {
 // 翻页查询（第 2 页起）：与首页同口径去重，按时间倒序分页
 export async function loadChatHistoryPage(env, userId, contact, page, pageSize) {
   const rows = await env.DB.prepare(
-    `SELECT id, role, content, kind, reply_to, created_at as timestamp
+    `SELECT id, role, content, kind, reply_to, created_at as timestamp,
+            EXISTS(SELECT 1 FROM message_edits e WHERE e.message_id = chat_history.id) AS edited
      FROM chat_history
      WHERE user_id = ? AND contact_id = ? AND (kind IS NULL OR kind != 'director')
      GROUP BY role, content, created_at
@@ -461,6 +463,13 @@ async function readMemoryState(env, userId, contact) {
 // 核心提炼循环
 // windowSize：每次取多少条消息；force=true 时无视剩余量是否够一个窗口（把剩余全部按窗口提炼）
 async function runMemoryExtraction(env, userId, contact, windowSize, force) {
+  // F-01：记忆 / 自动提炼开关必须覆盖聊天生成链路（此前只有管理接口挡了，流式聊天仍会继续提取、写库、烧额度）
+  let settings = null;
+  try { settings = await getAppSettings(env); } catch (e) { settings = null; }
+  if (!isSettingEnabled(settings, 'memory_enabled') || !isSettingEnabled(settings, 'memory_extract_enabled')) {
+    return 0;
+  }
+  const commitmentsEnabled = isSettingEnabled(settings, 'commitments_enabled');
   const win = Math.min(Math.max(Math.round(windowSize) || MEMORY_WINDOW_DEFAULT, MEMORY_WINDOW_MIN), MEMORY_WINDOW_MAX);
   const { stateKey, lastId: startId } = await readMemoryState(env, userId, contact);
   let lastId = startId;
@@ -480,8 +489,11 @@ async function runMemoryExtraction(env, userId, contact, windowSize, force) {
     if (slice.length === 0) break;
 
     const result = await summarizeMemory(env, slice);
+    // F-04：上游摘要失败（返回 null，如 502 / 超时 / 无 Key）时不能推进 lastId、不能计成功，
+    // 否则这批对话会被永久跳过，用户以为已提取实际是空的；直接结束本轮，下次再重试。
+    if (!result) break;
     const endId = slice[slice.length - 1].id;
-    if (result && result.memory) {
+    if (result.memory) {
       const ins = await env.DB.prepare(
         'INSERT INTO memories (user_id, contact_id, content, source_start, source_end, emotion, emotion_score) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).bind(userId, contact, result.memory, slice[0].id, endId, result.emotion, result.emotion_score).run();
@@ -492,8 +504,8 @@ async function runMemoryExtraction(env, userId, contact, windowSize, force) {
       }
       writeEvent(env, { type: 'memory_extract', userId, contactId: contact, value: 1, detail: result.emotion || '' });
     }
-    // 承诺（第 18 项）：去重后写入
-    if (result && result.commitments && result.commitments.length > 0) {
+    // 承诺（第 18 项）：去重后写入（F-01：commitments_enabled 关闭时不写承诺）
+    if (commitmentsEnabled && result.commitments && result.commitments.length > 0) {
       for (const c of result.commitments) {
         try {
           const dup = await env.DB.prepare(

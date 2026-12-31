@@ -1,1 +1,0 @@
-import{_ as a,o as l,c as o,a3 as e}from"./chunks/framework.BQQJ5pYv.js";const u=JSON.parse('{"title":"功能使用指南","description":"","frontmatter":{},"headers":[],"relativePath":"playbook.md","filePath":"playbook.md"}'),d={name:"playbook.md"};function i(s,t,r,n,p,c){return l(),o("div",null,[...t[0]||(t[0]=[e("",74)])])}const g=a(d,[["render",i]]);export{u as __pageData,g as default};

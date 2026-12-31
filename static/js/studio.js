@@ -624,7 +624,7 @@
     // ======================== 初始化 ========================
     function init() {
         Array.prototype.forEach.call(document.querySelectorAll('[data-app-version]'), function (n) {
-            n.textContent = 'v' + (window.APP_VERSION || '1.1.1');
+            n.textContent = 'v' + (window.APP_VERSION || '1.1.3');
         });
 
         if (!E) {

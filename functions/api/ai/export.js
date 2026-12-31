@@ -57,13 +57,19 @@ export async function onRequestGet({ request, env, data }) {
   if (!contact) return json({ error: '缺少 contact 参数' }, 400);
   if (!FORMATS.includes(format)) return json({ error: '不支持的格式（json/md/txt）' }, 400);
 
-  // 时间段过滤（ISO 字符串，按 created_at 比较）
+  // 时间段过滤（F-12）：前端把本地日期换算为 UTC ISO 传入；这里用 datetime() 统一解析，
+  // 兼容 chat_history 里的 ISO（带 T/Z）与旧数据 'YYYY-MM-DD HH:MM:SS' 两种格式，
+  // 避免按字符串比较时两种格式混用导致边界偏差。
   let sql = `SELECT id, role, content, created_at
              FROM chat_history
              WHERE user_id = ? AND contact_id = ? AND (kind IS NULL OR kind != 'director')`;
   const args = [userId, contact];
-  if (/^\d{4}-\d{2}-\d{2}/.test(start)) { sql += ' AND created_at >= ?'; args.push(start); }
-  if (/^\d{4}-\d{2}-\d{2}/.test(end)) { sql += ' AND created_at <= ?'; args.push(end); }
+  if (/^\d{4}-\d{2}-\d{2}/.test(start) && !Number.isNaN(Date.parse(start))) {
+    sql += ' AND datetime(created_at) >= datetime(?)'; args.push(start);
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(end) && !Number.isNaN(Date.parse(end))) {
+    sql += ' AND datetime(created_at) <= datetime(?)'; args.push(end);
+  }
   sql += ' ORDER BY id ASC LIMIT ?';
   args.push(MAX_EXPORT);
 

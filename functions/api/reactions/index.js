@@ -19,22 +19,18 @@ export async function onRequestGet({ request, env, data }) {
   const contact = (url.searchParams.get('contact') || '').slice(0, LIMITS.contact);
   if (!contact) return json({ error: '缺少 contact 参数' }, 400);
 
+  // R-12：与 chat_history 直接 JOIN，只取当前联系人消息的回应。
+  // 旧实现先读该用户全部回应（最多 2000 条），再把去重后的 message_id 全部拼进
+  // IN (?, …)，当不同消息数超过约 98 个时就会触发 D1 单条 SQL 100 个绑定参数上限直接 500。
   const rows = await env.DB.prepare(
-    'SELECT id, message_id, emoji, created_at FROM reactions WHERE user_id = ? ORDER BY id ASC LIMIT 2000'
-  ).bind(userId).all();
-
-  // 仅返回属于该联系人消息的反应
-  const ids = [...new Set((rows.results || []).map(r => r.message_id))];
-  if (ids.length === 0) return json({ reactions: [] });
-
-  const placeholders = ids.map(() => '?').join(', ');
-  const owned = await env.DB.prepare(
-    `SELECT id FROM chat_history WHERE user_id = ? AND contact_id = ? AND id IN (${placeholders})`
-  ).bind(userId, contact, ...ids).all();
-  const ownedSet = new Set((owned.results || []).map(r => r.id));
-
-  const reactions = (rows.results || []).filter(r => ownedSet.has(r.message_id));
-  return json({ reactions });
+    `SELECT r.id, r.message_id, r.emoji, r.created_at
+     FROM reactions r
+     JOIN chat_history h ON h.id = r.message_id AND h.user_id = r.user_id
+     WHERE r.user_id = ? AND h.contact_id = ?
+     ORDER BY r.id ASC
+     LIMIT 2000`
+  ).bind(userId, contact).all();
+  return json({ reactions: rows.results || [] });
 }
 
 export async function onRequestPost({ request, env, data }) {

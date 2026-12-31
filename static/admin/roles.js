@@ -232,10 +232,10 @@ async function loadRoleExtra(contact) {
     try {
         // P2-3：meta / prompt 两个 KV 请求并发发出，不再串行等两次往返
         const [metaRes, promptRes] = await Promise.all([
-            fetch(`/api/role/${contact.contact_id}/meta`, {
+            fetch(`/api/role/${encodeURIComponent(contact.contact_id)}/meta`, {
                 headers: { 'Authorization': `Bearer ${token}` }
             }),
-            fetch(`/api/role/${contact.contact_id}/prompt`, {
+            fetch(`/api/role/${encodeURIComponent(contact.contact_id)}/prompt`, {
                 headers: { 'Authorization': `Bearer ${token}` }
             }),
         ]);
@@ -356,7 +356,7 @@ function renderContacts() {
                 <td>${typeBadge}</td>
                 <td><strong>${escapeHtml(contact.display_name)}</strong></td>
                 <td class="row-actions">
-                    <button class="action-btn" data-id="${contact.id}" data-contact-id="${contact.contact_id}">
+                    <button class="action-btn" data-id="${contact.id}" data-contact-id="${escapeHtml(contact.contact_id)}">
                         <i class="fas fa-edit"></i> 编辑
                     </button>
                     <button class="action-btn" data-export-id="${contact.id}" data-export-name="${escapeHtml(contact.display_name)}" data-export-cid="${escapeHtml(contact.contact_id)}">
@@ -653,7 +653,7 @@ async function saveContact() {
         // 2. 如果是 AI，更新 KV（P2-3：逐个检查 res.ok，失败要提示，不能假装保存成功）
         if (isAI) {
             // 更新 meta (greeting, format)
-            const metaRes = await fetch(`/api/role/${contact.contact_id}/meta`, {
+            const metaRes = await fetch(`/api/role/${encodeURIComponent(contact.contact_id)}/meta`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -673,7 +673,7 @@ async function saveContact() {
             }
 
             // 更新 prompt
-            const promptRes = await fetch(`/api/role/${contact.contact_id}/prompt`, {
+            const promptRes = await fetch(`/api/role/${encodeURIComponent(contact.contact_id)}/prompt`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',

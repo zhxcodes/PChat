@@ -7,7 +7,7 @@
 // 安全：消息/联系人长度受限，AI 参数范围钳制，按用户做 KV 频率限制（防滥用烧钱），
 //       错误响应不泄露内部信息（detail 只写服务端日志）。
 
-import { json, clamp, getUserId, LIMITS, loadChatHistory, loadRecentMemories, loadPendingCommitments, maybeExtractMemory, resolveAiBase, DEFAULT_AI_MODEL, updateMoodAndIntimacy, writeEvent, getClientIp, rateLimitHit, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT, buildSystemPrompt, saveChatTurn, getAppSettings, isSettingEnabled, isEnvFlagEnabled, decryptSecret, USER_API_KEY_NAME, chinaDateKey } from '../../_lib.js';
+import { json, clamp, getUserId, LIMITS, loadChatHistory, loadRecentMemories, loadPendingCommitments, maybeExtractMemory, deleteMemoryVectors, resolveAiBase, DEFAULT_AI_MODEL, updateMoodAndIntimacy, writeEvent, getClientIp, rateLimitHit, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT, buildSystemPrompt, saveChatTurn, getAppSettings, isSettingEnabled, isEnvFlagEnabled, decryptSecret, USER_API_KEY_NAME, chinaDateKey } from '../../_lib.js';
 
 const MAX_REPLY_CHARS = 200000; // fullReply 累积上限（防御性，避免极端长回复占用内存）
 
@@ -145,6 +145,12 @@ export async function onRequestPost(ctx) {
   // ---------- Phase 3：AI Key 解析（用户 Key 优先，其次系统 Key）与系统 Key 限流 ----------
   const settings = await getAppSettings(env);
 
+  // F-01：记忆 / 承诺 / 自动提取是管理员可关的功能开关，必须覆盖聊天生成链路：
+  // 关闭后不注入对应内容、不调用提取、不写承诺，而不只是挡住管理接口。
+  const memoryEnabled = isSettingEnabled(settings, 'memory_enabled');
+  const memoryExtractEnabled = memoryEnabled && isSettingEnabled(settings, 'memory_extract_enabled');
+  const commitmentsEnabled = isSettingEnabled(settings, 'commitments_enabled');
+
   // 安全修复（P1-9）：每日 token 配额（daily_token_limit，0 = 不限制）。
   // 此前这个键只写在默认值里、没有任何地方执行，管理员也改不了，等于假开关。
   const dailyLimit = Number(settings.daily_token_limit);
@@ -240,8 +246,12 @@ export async function onRequestPost(ctx) {
 
     // 长期记忆（第 7 项：当前用户消息作为语义检索 query；安全词触发时不查询、不注入）
     // 未完成的承诺（第 18 项）：安全词触发时不查询、不注入（与原实现一致）
-    const recentMemories = safewordTriggered ? [] : await loadRecentMemories(env, userId, contact, message || '');
-    const pendingCommitments = safewordTriggered ? [] : await loadPendingCommitments(env, userId, contact);
+    const recentMemories = (safewordTriggered || !memoryEnabled)
+      ? []
+      : await loadRecentMemories(env, userId, contact, message || '');
+    const pendingCommitments = (safewordTriggered || !commitmentsEnabled)
+      ? []
+      : await loadPendingCommitments(env, userId, contact);
 
     // 系统提示词（拼接逻辑见 _lib.buildSystemPrompt，行为与抽取前完全一致）
     const systemPrompt = await buildSystemPrompt(env, userId, contact, {
@@ -408,6 +418,8 @@ export async function onRequestPost(ctx) {
       let cleaned = reply;
       const markers = reply.match(/【删除记忆[:：]\s*\d+】/g);
       if (markers && markers.length > 0) {
+        // F-05：AI 回复中的删除指令同步清理 Vectorize 向量，否则残留向量会占满语义召回名额
+        const deletedIds = [];
         for (const mk of markers) {
           const num = mk.match(/\d+/);
           if (!num) continue;
@@ -417,9 +429,13 @@ export async function onRequestPost(ctx) {
             continue;
           }
           try {
-            await env.DB.prepare('DELETE FROM memories WHERE id = ? AND user_id = ? AND contact_id = ?')
+            const del = await env.DB.prepare('DELETE FROM memories WHERE id = ? AND user_id = ? AND contact_id = ?')
               .bind(memId, userId, contact).run();
+            if (del && del.meta && del.meta.changes) deletedIds.push(memId);
           } catch (e) { console.warn('删除记忆失败:', e.message); }
+        }
+        if (deletedIds.length > 0) {
+          try { await deleteMemoryVectors(env, deletedIds); } catch (e) { /* 内部已容错 */ }
         }
         // 无论是否删除成功，标记都从回复中剥离（避免展示给用户）
         cleaned = reply.replace(/【删除记忆[:：]\s*\d+】/g, '').trim();
@@ -431,14 +447,14 @@ export async function onRequestPost(ctx) {
     // continue / regenerate 模式下跳过用户消息的落库）
     // 导演词不落库（仅本次生效、仅前端当前会话展示），避免下次加载时又被拼回上下文
     const saveHistory = async (reply) => {
-      if (!reply) return;
+      if (!reply) return null;
       // 先处理记忆删除指令（若 AI 在回复中要求删除记忆）
       // ⚠️ 必须留在 saveChatTurn 之前：白名单 injectedMemoryIds 来自本次请求实际注入的记忆，
       //    若搬进 _lib 会丢失白名单，AI 幻觉出的编号就会误删手工添加的记忆。
       const cleanedReply = await processMemoryDeletions(reply);
 
       // 双写 D1 + KV（SQL / 字段顺序 / KV key 与抽取前完全一致，见 _lib.saveChatTurn）
-      await saveChatTurn(env, userId, contact, {
+      const saved = await saveChatTurn(env, userId, contact, {
         userMessage: message,
         assistantReply: cleanedReply,
         replyTo,
@@ -447,11 +463,14 @@ export async function onRequestPost(ctx) {
       });
 
       // 自动提取记忆：攒够 memory_window 条 → 提炼为一条记忆（尽力而为）
-      try {
-        await maybeExtractMemory(env, userId, contact);
-      } catch (e) {
-        console.warn('记忆提取触发失败（忽略）:', e.message);
-        writeEvent(env, { type: 'memory_extract_fail', userId, contactId: contact, detail: e.message });
+      // F-01：开关关闭时不再触发（不再消耗模型额度，也不再写 memories/commitments）
+      if (memoryExtractEnabled) {
+        try {
+          await maybeExtractMemory(env, userId, contact);
+        } catch (e) {
+          console.warn('记忆提取触发失败（忽略）:', e.message);
+          writeEvent(env, { type: 'memory_extract_fail', userId, contactId: contact, detail: e.message });
+        }
       }
 
       // 第 8 项：Analytics Engine 埋点（未绑定时静默跳过）
@@ -478,6 +497,8 @@ export async function onRequestPost(ctx) {
           console.warn('心情/亲密度更新调度失败（忽略）:', e.message);
         }
       }
+
+      return saved;
     };
 
     // ---------- 6. Token 用量统计（仅系统 Key） ----------
@@ -590,7 +611,20 @@ export async function onRequestPost(ctx) {
         }
 
         // 流结束，保存历史（客户端中途断开时也照常落库）
-        await saveHistory(fullReply);
+        const savedTurn = await saveHistory(fullReply);
+        // F-06：把本轮落库的真实 id 作为自定义 SSE 事件回传前端（紧跟原有事件格式，不影响 delta），
+        // 前端收到后立刻回填 DOM，新消息在收藏/回应/编辑/删除时不再拿临时 id 调接口。
+        if (savedTurn && savedTurn.assistantRow && savedTurn.assistantRow.id) {
+          try {
+            const savedEvent = {
+              dsh_saved: {
+                user: savedTurn.userRow && savedTurn.userRow.id ? savedTurn.userRow.id : null,
+                assistant: savedTurn.assistantRow.id,
+              },
+            };
+            await writer.write(new TextEncoder().encode(`data: ${JSON.stringify(savedEvent)}\n\n`));
+          } catch (_) { /* 客户端已断开，落库仍成功 */ }
+        }
       } catch (err) {
         console.error('流处理错误:', err);
         try {

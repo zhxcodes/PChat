@@ -3081,3 +3081,14 @@
         contain-intrinsic-size: var(--msg-cv-h, 64px);
     }
 }
+
+/* F-13：删除聊天记录面板「加载更早的消息」按钮容器 */
+.clear-history-more-wrap {
+    display: flex;
+    justify-content: center;
+    margin-top: 8px;
+}
+.clear-history-more-wrap .btn-secondary {
+    font-size: 0.82rem;
+    padding: 4px 14px;
+}

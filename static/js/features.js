@@ -250,23 +250,29 @@ function initUserPrefs() {
 // ======================== 删除聊天记录（勾选即删该条及更晚） ========================
 let clearHistoryMsgs = [];
 
-// 拉取全部历史（翻页合并，按 id 升序）
-async function loadAllHistoryForClear() {
+// 拉取历史（翻页合并，按 id 升序）。F-13：maxPages 可调，由「加载更早的消息」按钮逐次增大；
+// 返回 { all, hasMore }，不再写死最近 600 条（20 页），更早的消息也能选到并删除。
+let clearHistoryPageLimit = 20;
+let clearHistoryHasMore = false;
+
+async function loadAllHistoryForClear(maxPages = 20) {
     const contact = currentContact;
-    if (!contact) return [];
+    if (!contact) return { all: [], hasMore: false };
     const all = [];
     let page = 1;
     const seen = new Set();
-    for (let i = 0; i < 20; i++) { // 上限 600 条
-        const res = await fetchWithAuth(`/api/ai/history?contact=${contact.contact_id}&page=${page}`);
+    let hasMore = false;
+    for (let i = 0; i < maxPages; i++) {
+        const res = await fetchWithAuth(`/api/ai/history?contact=${encodeURIComponent(contact.contact_id)}&page=${page}`);
         const data = await res.json();
         const msgs = data.messages || [];
-        if (msgs.length === 0) break;
+        if (msgs.length === 0) { hasMore = false; break; }
         for (const m of msgs) {
             const k = String(m.id !== undefined ? m.id : `${m.role}|${m.content}|${m.timestamp}`);
             if (!seen.has(k)) { seen.add(k); all.push(m); }
         }
-        if (!data.hasMore) break;
+        hasMore = !!data.hasMore;
+        if (!hasMore) break;
         page++;
     }
     // 按 id 升序（id 存在时按时间亦可）
@@ -276,7 +282,12 @@ async function loadAllHistoryForClear() {
         if (ia && ib) return ia - ib;
         return String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
     });
-    return all;
+    return { all, hasMore };
+}
+
+function updateClearHistoryMoreBtn() {
+    const moreBtn = document.getElementById('clear-history-more');
+    if (moreBtn) moreBtn.style.display = clearHistoryHasMore ? '' : 'none';
 }
 
 // 原地刷新勾选状态（只更新类名/复选/计数，不重建 DOM → 消除点击抖动）
@@ -357,12 +368,19 @@ function openClearHistory() {
         confirmBtn.innerHTML = '<i class="fas fa-trash-can"></i> 删除所选';
     }
     showModal(modal);
-    loadAllHistoryForClear().then(msgs => {
-        clearHistoryMsgs = msgs.map(m => ({ ...m, checked: false }));
+    clearHistoryPageLimit = 20;
+    clearHistoryHasMore = false;
+    updateClearHistoryMoreBtn();
+    loadAllHistoryForClear(clearHistoryPageLimit).then(({ all, hasMore }) => {
+        clearHistoryMsgs = all.map(m => ({ ...m, checked: false }));
+        clearHistoryHasMore = hasMore;
         renderClearHistoryList();
+        updateClearHistoryMoreBtn();
     }).catch(() => {
         clearHistoryMsgs = [];
+        clearHistoryHasMore = false;
         renderClearHistoryList();
+        updateClearHistoryMoreBtn();
     });
 }
 
@@ -387,6 +405,29 @@ function initClearHistory() {
             updateClearHistoryUI();
         });
     }
+    // F-13：加载更早的消息（每次多翻 20 页），保留已勾选状态
+    const moreBtn = document.getElementById('clear-history-more');
+    if (moreBtn) {
+        moreBtn.addEventListener('click', async () => {
+            if (!clearHistoryHasMore) return;
+            const keepChecked = new Set(clearHistoryMsgs.filter(m => m.checked).map(m => String(m.id)));
+            clearHistoryPageLimit += 20;
+            moreBtn.disabled = true;
+            moreBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 加载中...';
+            try {
+                const { all, hasMore } = await loadAllHistoryForClear(clearHistoryPageLimit);
+                clearHistoryMsgs = all.map(m => ({ ...m, checked: keepChecked.has(String(m.id)) }));
+                clearHistoryHasMore = hasMore;
+                renderClearHistoryList();
+            } catch (err) {
+                if (err.message !== '未授权') showToast('加载失败: ' + err.message, 'error');
+            } finally {
+                moreBtn.disabled = false;
+                moreBtn.innerHTML = '加载更早的消息';
+                updateClearHistoryMoreBtn();
+            }
+        });
+    }
     if (confirmBtn) {
         confirmBtn.addEventListener('click', async () => {
             const ids = clearHistoryMsgs.filter(m => m.checked && m.id !== undefined).map(m => m.id);
@@ -394,13 +435,21 @@ function initClearHistory() {
             confirmBtn.disabled = true;
             confirmBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 删除中...';
             try {
-                const res = await fetchWithAuth(
-                    `/api/ai/history?contact=${encodeURIComponent(currentContact.contact_id)}&ids=${ids.join(',')}`,
-                    { method: 'DELETE' }
-                );
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || '删除失败');
-                showToast(`已删除 ${data.deleted || ids.length} 条记录`, 'success');
+                // F-13 / R-11：D1 单条 SQL 最多 100 个绑定参数，删除语句参数最多的为 N+2
+                //（userId + contact + N 个 id），后端 MAX_DELETE_IDS 已收紧到 90，前端同步按 90 分批。
+                const BATCH = 90;
+                let deletedTotal = 0;
+                for (let i = 0; i < ids.length; i += BATCH) {
+                    const batch = ids.slice(i, i + BATCH);
+                    const res = await fetchWithAuth(
+                        `/api/ai/history?contact=${encodeURIComponent(currentContact.contact_id)}&ids=${batch.join(',')}`,
+                        { method: 'DELETE' }
+                    );
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || '删除失败');
+                    deletedTotal += Number(data.deleted) || 0;
+                }
+                showToast(`已删除 ${deletedTotal || ids.length} 条记录`, 'success');
                 closeClearHistory();
                 // 重新加载历史（本地缓存会被服务端数据覆盖）
                 await loadMessagesForContact(currentContact);
@@ -418,7 +467,7 @@ function initClearHistory() {
 // ======================== 版本号 / 更新日志（关于项目） ========================
 // 版本号唯一来源是 static/js/version.js（0.11.0 起独立成文件，管理页也要用）；
 // 这里保留兜底，万一某个页面漏引 version.js 也不会显示 undefined。
-window.APP_VERSION = window.APP_VERSION || '1.1.1';
+window.APP_VERSION = window.APP_VERSION || '1.1.3';
 
 // 回填页面上所有 [data-app-version] 占位（设置面板「关于项目」）
 function fillVersionLabels() {
@@ -677,6 +726,8 @@ function buildMessageContextItems(msgEl) {
             : (msgEl.textContent || '');
         return [
             { icon: 'fa-copy', label: '复制导演词', fn: () => copyText(raw) },
+            // F-08：导演词支持就地编辑（仅当前会话前端更新，不落库）
+            { icon: 'fa-pen', label: '编辑导演词', fn: () => editAIMessage(msgEl, contactId, 'user') },
         ];
     }
 
@@ -1086,8 +1137,14 @@ function refreshFavoriteMarks() {
 // 切换收藏状态
 async function toggleFavorite(msgEl) {
     if (!msgEl || !currentContact) return;
-    const id = Number(msgEl.dataset.id);
-    if (!Number.isInteger(id) || id <= 0) { showToast('该消息尚未保存，无法收藏', 'info'); return; }
+    let id = Number(msgEl.dataset.id);
+    if (!Number.isInteger(id) || id <= 0) {
+        // F-06：AI 实时回复刚出现时可能还没拿到真实 id，先按内容回查服务端 id
+        id = Number(await resolveMessageId(msgEl, currentContact));
+        if (!Number.isInteger(id) || id <= 0) { showToast('该消息尚未保存，无法收藏', 'info'); return; }
+        msgEl.dataset.id = String(id);
+        if (typeof messageTextById !== 'undefined') messageTextById.set(id, msgEl.dataset.rawContent || '');
+    }
     try {
         if (favoriteIds.has(id)) {
             await fetchWithAuth(`/api/favorites?message_id=${id}`, { method: 'DELETE' });
@@ -1136,7 +1193,7 @@ function showReactionPicker(msgEl, x, y) {
         b.textContent = em;
         b.addEventListener('click', () => {
             hideReactionPicker();
-            toggleReaction(Number(msgEl.dataset.id), em, msgEl);
+            toggleReaction(Number(msgEl.dataset.id) || 0, em, msgEl);
         });
         picker.appendChild(b);
     });
@@ -1161,7 +1218,13 @@ function hideReactionPicker() {
 }
 
 async function toggleReaction(messageId, emoji, msgEl) {
-    if (!currentContact || !Number.isInteger(messageId) || messageId <= 0) { showToast('该消息尚未保存', 'info'); return; }
+    if (!currentContact) return;
+    if ((!Number.isInteger(messageId) || messageId <= 0) && msgEl) {
+        // F-06：无真实 id 时先回查（AI 实时回复回填前也能加表情）
+        messageId = Number(await resolveMessageId(msgEl, currentContact));
+        if (Number.isInteger(messageId) && messageId > 0) msgEl.dataset.id = String(messageId);
+    }
+    if (!Number.isInteger(messageId) || messageId <= 0) { showToast('该消息尚未保存', 'info'); return; }
     try {
         const res = await fetchWithAuth('/api/reactions', {
             method: 'POST',
@@ -1226,7 +1289,12 @@ function renderReactionsOn(msgEl) {
 // ======================== 编辑历史（第 25 项） ========================
 async function openEditHistory(msgEl) {
     if (!msgEl || !currentContact) return;
-    const id = Number(msgEl.dataset.id);
+    let id = Number(msgEl.dataset.id);
+    if (!Number.isInteger(id) || id <= 0) {
+        // F-06：回填前先按内容回查真实 id
+        id = Number(await resolveMessageId(msgEl, currentContact));
+        if (Number.isInteger(id) && id > 0) msgEl.dataset.id = String(id);
+    }
     const modal = document.getElementById('edits-modal');
     const box = document.getElementById('edits-list');
     if (!modal || !box) return;
@@ -1429,6 +1497,25 @@ async function sendHumanMessage(content, contactType, contactId) {
         if (!res.ok) {
             const err = await res.json().catch(() => ({}));
             throw new Error(err.error || '发送失败');
+        }
+        // F-06：用服务端返回的真实 id 回填乐观气泡（不再保留 Date.now() 临时 id，
+        // 否则收藏/回应/删除会拿临时 id 调接口；SSE 回推时也会因 key 不同重复渲染一条）
+        const data = await res.json().catch(() => null);
+        if (data && data.id) {
+            const savedId = String(data.id);
+            const oldKey = div.dataset.msgKey;
+            if (oldKey && typeof renderedMsgKeys !== 'undefined') renderedMsgKeys.delete(oldKey);
+            const dup = chatBox ? chatBox.querySelector(`.message[data-id="${savedId}"]`) : null;
+            if (dup && dup !== div) {
+                // SSE 已先推送并渲染了服务端版本 → 移除乐观气泡，避免重复
+                div.remove();
+            } else {
+                div.dataset.id = savedId;
+                div.dataset.msgKey = savedId;
+                if (typeof renderedMsgKeys !== 'undefined') renderedMsgKeys.add(savedId);
+                if (data.created_at) div.dataset.createdAt = data.created_at;
+                if (typeof messageTextById !== 'undefined') messageTextById.set(Number(savedId), content);
+            }
         }
         msgInput.value = '';
         msgInput.focus();
