@@ -6,7 +6,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Cloudflare Pages](https://img.shields.io/badge/Cloudflare-Pages-orange)](https://pages.cloudflare.com/)
-[![Version](https://img.shields.io/badge/version-1.1.3-green)](update_log/1.X/1.1.md)
+[![Version](https://img.shields.io/badge/version-1.2.3-green)](update_log/1.X/1.2.md)
 
 [文档](https://bypc.us.ci/docs/) · [部署指南](https://bypc.us.ci/docs/deploy) · [数据库与迁移](https://bypc.us.ci/docs/database) · [快速上手指南](https://bypc.us.ci/docs/getting-started)
 
@@ -23,13 +23,15 @@ PChat 为自托管的多用户 AI 角色对话站点，运行于 Cloudflare Page
 - **心情与亲密度**：每轮对话由 Workers AI 判定心情标签；亲密度按「刚认识 / 熟悉 / 亲近 / 亲密」映射后注入提示词。
 - **对话重放与分享卡片**：按日期重播对话；分享卡片在浏览器本地由 Canvas 绘制为 PNG。
 - **外观与玩法中心（`/studio`）**：配色、背景纹理、氛围粒子、场景预设、排版、朗读、命令面板，支持实时预览。
+- **账户与偏好（`/account`）**：个人资料与密码、多组 API 地址与模型、绑定到地址的加密 API Key、消息接收模式、偏好与安全词、登录日志；独立分区读写与保存反馈。
+- **角色工作台（`/role?contact=...`）与可视化记忆**：角色基础参数 / 人设安全 / 记忆星云；记忆按遗忘曲线惰性衰减、支持语义命中加固、用户确认、干扰抑制、归档恢复与修订历史。
 - **多用户与安全**：PBKDF2 密码哈希、AES-GCM 加密用户 Key、CORS 白名单、数据按 `user_id` 隔离、登录审计与限流。
 
 ## 仓库内容
 
 | 路径 | 内容 |
 |---|---|
-| `static/` | 前端源码与文档发布产物（登录页、聊天页、外观中心、管理后台） |
+| `static/` | 前端源码与文档发布产物（登录页、聊天页、账户与偏好、角色工作台、外观中心、管理后台） |
 | `functions/` | Pages Functions，全部 `/api/*` 接口；部署时由 Wrangler 自动打包 |
 | `migrations/` | D1 迁移（冻结基线 + 增量），由 Actions 按配置执行并写入 `d1_migrations` 账本 |
 | `.github/workflows/deploy.yml` | 部署入口：项目预检 → 按配置迁移 → 构建 → 部署 `dist/` |
@@ -159,4 +161,4 @@ npm run docs:build           # 改完 docs-src/ 后重建 static/docs
 
 ## 许可证
 
-本项目基于 [GPL-3.0](LICENSE) 开源。当前版本 v1.1.3，更新记录见 [update_log/1.X/1.1.md](update_log/1.X/1.1.md)（0.x 存档在 [update_log/0.X/](update_log/0.X/)）。
+本项目基于 [GPL-3.0](LICENSE) 开源。当前版本 v1.2.3，更新记录见 [update_log/1.X/1.2.md](update_log/1.X/1.2.md)（0.x 存档在 [update_log/0.X/](update_log/0.X/)）。

@@ -52,7 +52,7 @@ if (!fs.existsSync(indexHtml)) {
   fail(`找不到静态入口 ${indexHtml}。请确认仓库完整。`);
 }
 
-for (const required of ['studio.html', path.join('admin', 'admin.html'), path.join('js', 'app.js')]) {
+for (const required of ['studio.html', 'account.html', 'role.html', path.join('admin', 'admin.html'), path.join('js', 'app.js'), path.join('js', 'changelog.js')]) {
   if (!fs.existsSync(path.join(SRC_DIR, required))) {
     fail(`缺少静态资源 static/${required}`);
   }
@@ -155,7 +155,7 @@ if (stats.errors.length > 0) {
 }
 
 // 产物自检：入口与关键脚本必须存在，否则宁可构建失败也别部署坏包
-for (const required of ['index.html', 'studio.html', path.join('admin', 'admin.html'), path.join('js', 'app.js')]) {
+for (const required of ['index.html', 'studio.html', 'account.html', 'role.html', path.join('admin', 'admin.html'), path.join('js', 'app.js'), path.join('js', 'changelog.js')]) {
   if (!fs.existsSync(path.join(DIST_DIR, required))) {
     fail(`构建产物 dist/ 缺少 ${required}`);
   }

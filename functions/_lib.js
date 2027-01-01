@@ -1,6 +1,11 @@
 // functions/_lib.js —— 共享工具函数（以下划线开头，不会被 Pages Functions 注册为路由）
 // 用途：消除各 handler 中重复的 json/clamp/鉴权样板代码。
 
+// 1.2.0：记忆遗忘曲线 / 召回的数据库编排放在 _memory-store.js（避免继续膨胀本文件）；
+// 这里仅导入新提取记忆的写入 helper，并 re-export 供既有调用方保持路径不变。
+import { insertExtractedMemory } from './_memory-store.js';
+export { settleMemoryRows, applyMemoryInterference, reinforceRecalledMemories, loadRecentMemories, MEMORY_ROW_COLUMNS } from './_memory-store.js';
+
 export function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -403,16 +408,17 @@ export async function summarizeMemory(env, messages) {
               'JSON 结构如下：\n' +
               '{\n' +
               '  "memory": "值得长期记住的信息提炼，用要点列出，每条一行，最多6条；无内容则空字符串",\n' +
+              '  "gist": "一句话要点（不超过60字，长期保留的模糊记忆；无内容则空字符串）",\n' +
               `  "emotion": "用户当前的情绪，必须是以下之一：${EMOTION_TAGS.join('/')}",\n` +
               '  "emotion_score": 0.0~1.0 之间的小数，表示情绪强度,\n' +
               '  "commitments": ["AI 在这段对话中明确答应用户要做到的事，例如「明天提醒你」「下次带伞」；没有则空数组"]\n' +
               '}\n' +
-              '要求：不要虚构；memory 只写对话中真实出现的信息；commitments 只记录 AI 的明确承诺，不要记录用户的请求。',
+              '要求：不要虚构；memory 只写对话中真实出现的信息；gist 是 memory 的高度概括（仍属同一次输出，不要另起解释）；commitments 只记录 AI 的明确承诺，不要记录用户的请求。',
           },
           { role: 'user', content: text },
         ],
         temperature: 0.3,
-        max_tokens: 700,
+        max_tokens: 800,
       }),
     });
     if (!res.ok) return null;
@@ -425,10 +431,13 @@ export async function summarizeMemory(env, messages) {
       parsed = JSON.parse(stripCodeFence(reply));
     } catch (e) {
       // 兜底：模型没按 JSON 输出时，把整段文本当作记忆内容
-      return { memory: reply.trim().slice(0, 2000), emotion: null, emotion_score: null, commitments: [] };
+      const fallback = reply.trim().slice(0, 2000);
+      return { memory: fallback, gist: fallback.slice(0, 60), emotion: null, emotion_score: null, commitments: [] };
     }
 
     const memory = (parsed && typeof parsed.memory === 'string') ? parsed.memory.trim().slice(0, 2000) : '';
+    let gist = (parsed && typeof parsed.gist === 'string') ? parsed.gist.trim().slice(0, 120) : '';
+    if (!gist && memory) gist = memory.slice(0, 60);
     let emotion = (parsed && typeof parsed.emotion === 'string') ? parsed.emotion.trim() : '';
     emotion = EMOTION_TAGS.find((t) => emotion.includes(t)) || null;
     let score = Number(parsed?.emotion_score);
@@ -442,7 +451,7 @@ export async function summarizeMemory(env, messages) {
           .slice(0, 5)
       : [];
 
-    return { memory, emotion, emotion_score: score, commitments };
+    return { memory, gist, emotion, emotion_score: score, commitments };
   } catch (e) {
     console.warn('记忆提炼失败:', e.message);
     return null;
@@ -494,14 +503,7 @@ async function runMemoryExtraction(env, userId, contact, windowSize, force) {
     if (!result) break;
     const endId = slice[slice.length - 1].id;
     if (result.memory) {
-      const ins = await env.DB.prepare(
-        'INSERT INTO memories (user_id, contact_id, content, source_start, source_end, emotion, emotion_score) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).bind(userId, contact, result.memory, slice[0].id, endId, result.emotion, result.emotion_score).run();
-      // 第 7 项：为新记忆写入向量（未绑定 Vectorize 时自动跳过）
-      const newId = ins.meta?.last_row_id;
-      if (newId) {
-        try { await upsertMemoryVector(env, userId, contact, newId, result.memory); } catch (e) { /* 忽略 */ }
-      }
+      await insertExtractedMemory(env, userId, contact, result, slice, endId);
       writeEvent(env, { type: 'memory_extract', userId, contactId: contact, value: 1, detail: result.emotion || '' });
     }
     // 承诺（第 18 项）：去重后写入（F-01：commitments_enabled 关闭时不写承诺）
@@ -554,40 +556,6 @@ export async function forceExtractMemory(env, userId, contact) {
   } catch (e) {
     console.warn('强制记忆提取异常:', e.message);
     return 0;
-  }
-}
-
-// 读取该联系人的最近记忆（注入系统提示词用，按时间正序）
-// 第 7 项：绑定 Vectorize 时优先「语义检索」（用当前用户消息做 query）；
-//         未绑定/检索失败时回退到"最近 N 条"。
-// 返回字段含 emotion（第 17 项：供拼提示词时附加情绪倾向）
-export async function loadRecentMemories(env, userId, contact, queryText = '') {
-  // 1) 语义检索
-  const ids = await searchMemoryIds(env, userId, contact, queryText, MEMORY_READ_MAX);
-  if (ids && ids.length > 0) {
-    try {
-      const placeholders = ids.map(() => '?').join(', ');
-      const rows = await env.DB.prepare(
-        `SELECT id, content, emotion, emotion_score FROM memories
-         WHERE user_id = ? AND contact_id = ? AND id IN (${placeholders})`
-      ).bind(userId, contact, ...ids).all();
-      const byId = new Map((rows.results || []).map((r) => [r.id, r]));
-      const ordered = ids.map((i) => byId.get(i)).filter(Boolean);
-      if (ordered.length > 0) return ordered;
-    } catch (e) {
-      console.warn('按向量 id 读取记忆失败（回退最近记忆）:', e.message);
-    }
-  }
-
-  // 2) 回退：最近 N 条
-  try {
-    const rows = await env.DB.prepare(
-      'SELECT id, content, emotion, emotion_score FROM memories WHERE user_id = ? AND contact_id = ? ORDER BY id DESC LIMIT ?'
-    ).bind(userId, contact, MEMORY_READ_MAX).all();
-    return (rows.results || []).reverse();
-  } catch (e) {
-    console.warn('读取记忆失败:', e.message);
-    return [];
   }
 }
 

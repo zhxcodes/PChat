@@ -7,7 +7,7 @@
 // 安全：消息/联系人长度受限，AI 参数范围钳制，按用户做 KV 频率限制（防滥用烧钱），
 //       错误响应不泄露内部信息（detail 只写服务端日志）。
 
-import { json, clamp, getUserId, LIMITS, loadChatHistory, loadRecentMemories, loadPendingCommitments, maybeExtractMemory, deleteMemoryVectors, resolveAiBase, DEFAULT_AI_MODEL, updateMoodAndIntimacy, writeEvent, getClientIp, rateLimitHit, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT, buildSystemPrompt, saveChatTurn, getAppSettings, isSettingEnabled, isEnvFlagEnabled, decryptSecret, USER_API_KEY_NAME, chinaDateKey } from '../../_lib.js';
+import { json, clamp, getUserId, LIMITS, loadChatHistory, loadRecentMemories, loadPendingCommitments, maybeExtractMemory, deleteMemoryVectors, reinforceRecalledMemories, resolveAiBase, DEFAULT_AI_MODEL, updateMoodAndIntimacy, writeEvent, getClientIp, rateLimitHit, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_DEFAULT, buildSystemPrompt, saveChatTurn, getAppSettings, isSettingEnabled, isEnvFlagEnabled, decryptSecret, USER_API_KEY_NAME, chinaDateKey } from '../../_lib.js';
 
 const MAX_REPLY_CHARS = 200000; // fullReply 累积上限（防御性，避免极端长回复占用内存）
 
@@ -22,6 +22,9 @@ const AI_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 //   1) 用户自备 Key（app_settings.user_api_key_enabled 开启 + user_secrets 有值 + 能解密）
 //   2) 系统 Key（env.USE_SYSTEM_API_KEY 未显式关闭 + app_settings.system_api_key_enabled 开启
 //      + env.DEEPSEEK_API_KEY 已配置）
+//   例外：管理员账号是当前系统的最高权限 —— 即使 system_api_key_enabled 关闭，
+//   只要 env.DEEPSEEK_API_KEY 存在且环境级开关未显式关闭，管理员仍然可以走系统 Key
+//   （仍受限流约束）；环境变量 USE_SYSTEM_API_KEY 是运维级总闸，对管理员同样生效。
 //   两者都不可用 → 503。
 // 只有使用系统 Key 时才额外做「每用户每分钟 N 次」的 KV 限流，并把 token 消耗累计进
 // user_usage；用户自备 Key 的消耗不计入系统账。
@@ -48,9 +51,39 @@ async function checkSystemKeyRateLimit(env, userId, limit) {
 }
 
 // 解析本次请求可用的 AI Key。返回 { source: 'user'|'system', apiKey } 或 { error, status }。
-async function resolveAiCredentials(env, userId, settings) {
+// isAdmin：当前账号是否管理员（data.userRole === 'admin'）。管理员即使系统 Key 开关关闭也可用系统 Key。
+// export 供测试直接验证管理员特权（1.2.1）。
+export async function resolveAiCredentials(env, userId, settings, provider, isAdmin = false) {
   // 1) 用户自备 Key（功能关闭时忽略库里已有的 Key）
   if (isSettingEnabled(settings, 'user_api_key_enabled')) {
+    // 1a) 1.2.0：多配置模式 —— 按 configId 取出该配置绑定的 Key 与 API 地址
+    const configId = (provider && typeof provider.configId === 'string') ? provider.configId.trim() : '';
+    if (/^cfg_[a-zA-Z0-9]{8,48}$/.test(configId)) {
+      let cfg = null;
+      try {
+        cfg = await env.DB.prepare(
+          'SELECT id, api_base, model, key_ciphertext FROM user_ai_configs WHERE id = ? AND user_id = ?'
+        ).bind(configId, userId).first();
+      } catch (e) {
+        console.warn('读取用户 AI 配置失败（回退旧版 Key / 系统 Key）:', e.message);
+      }
+      if (cfg && cfg.key_ciphertext) {
+        const plaintext = await decryptSecret(env, cfg.key_ciphertext);
+        if (plaintext) {
+          return {
+            source: 'user',
+            apiKey: plaintext,
+            apiBase: cfg.api_base,
+            model: cfg.model || '',
+            configId: cfg.id,
+          };
+        }
+        console.warn('配置绑定的 API Key 解密失败（主密钥可能已更换）');
+      }
+      // 配置存在但没有可用 Key：不回退到系统 Key 以外的地方，继续走下方旧版单 Key / 系统 Key
+    }
+
+    // 1b) 旧版单 Key（未绑定地址，user_secrets）
     let row = null;
     try {
       row = await env.DB.prepare(
@@ -66,9 +99,12 @@ async function resolveAiCredentials(env, userId, settings) {
     }
   }
 
-  // 2) 系统 Key：环境变量与 app_settings 必须同时允许，且确实配置了 Key
+  // 2) 系统 Key：环境变量与 app_settings 必须同时允许，且确实配置了 Key。
+  //    管理员是最高权限账号：app_settings 的 system_api_key_enabled 开关对他不生效；
+  //    但环境级总闸 USE_SYSTEM_API_KEY 是运维显式关闭，对管理员同样生效。
+  //    走系统 Key 时照常限流，不会因为特权而绕过频控。
   const systemAllowed = isEnvFlagEnabled(env.USE_SYSTEM_API_KEY, true)
-    && isSettingEnabled(settings, 'system_api_key_enabled');
+    && (isAdmin || isSettingEnabled(settings, 'system_api_key_enabled'));
   if (systemAllowed) {
     if (env.DEEPSEEK_API_KEY) return { source: 'system', apiKey: String(env.DEEPSEEK_API_KEY) };
     console.error('系统 AI Key 已启用，但 env.DEEPSEEK_API_KEY 未配置');
@@ -168,7 +204,7 @@ export async function onRequestPost(ctx) {
       console.warn('读取每日用量失败（跳过配额检查）:', e && e.message);
     }
   }
-  const credentials = await resolveAiCredentials(env, userId, settings);
+  const credentials = await resolveAiCredentials(env, userId, settings, provider, data.userRole === 'admin');
   if (!credentials.apiKey) {
     return json({ error: credentials.error }, credentials.status || 503);
   }
@@ -249,6 +285,14 @@ export async function onRequestPost(ctx) {
     const recentMemories = (safewordTriggered || !memoryEnabled)
       ? []
       : await loadRecentMemories(env, userId, contact, message || '');
+    // 1.2.0：用户再次提及 / 确认本轮语义命中的记忆 → 加固（零 LLM，仅肯定语关键词）
+    if (!safewordTriggered && memoryEnabled && message && recentMemories.length > 0) {
+      try {
+        await reinforceRecalledMemories(env, userId, contact, recentMemories, message);
+      } catch (e) {
+        console.warn('记忆确认加固调度失败（忽略）:', e.message);
+      }
+    }
     const pendingCommitments = (safewordTriggered || !commitmentsEnabled)
       ? []
       : await loadPendingCommitments(env, userId, contact);
@@ -344,8 +388,10 @@ export async function onRequestPost(ctx) {
     // 安全：客户端自定义 apiBase 只对「用户自己的 Key」生效。
     // 使用系统 Key 时忽略客户端地址，否则任何登录用户都能把 apiBase 指向自己的服务器，
     // 在 Authorization 头里拿到系统 Key（密钥外泄）。系统 Key 只走管理员配置的地址。
+    // 1.2.0：配置绑定的 Key 必须搭配该配置保存的 API 地址（服务端读取，客户端无法改写）；
+    // 旧版单 Key 仍允许客户端传入 apiBase；系统 Key 只走管理员配置的地址。
     const apiBase = (keySource === 'user')
-      ? resolveAiBase(env, provider?.apiBase)
+      ? resolveAiBase(env, credentials.apiBase || provider?.apiBase)
       : resolveAiBase(env, '');
 
     // cf-aig-authorization 只在请求确实发往「管理员配置的 AI Gateway」时携带，
@@ -358,9 +404,8 @@ export async function onRequestPost(ctx) {
     if (gatewayBase && apiBase === gatewayBase && env.CF_AIG_TOKEN) {
       requestHeaders['cf-aig-authorization'] = `Bearer ${env.CF_AIG_TOKEN}`;
     }
-    const model = (provider?.model && String(provider.model).trim())
-      ? String(provider.model).trim()
-      : DEFAULT_AI_MODEL;
+    const model = credentials.model
+      || ((provider?.model && String(provider.model).trim()) ? String(provider.model).trim() : DEFAULT_AI_MODEL);
 
     const apiResponse = await fetch(`${apiBase}/chat/completions`, {
       method: 'POST',

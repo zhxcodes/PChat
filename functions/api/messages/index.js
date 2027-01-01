@@ -17,14 +17,26 @@ export async function onRequestGet({ request, env, data }) {
   const sinceIdRaw = url.searchParams.get('since_id');
   const hasSinceId = sinceIdRaw !== null && sinceIdRaw !== '';
   const sinceId = parseInt(sinceIdRaw || '0', 10) || 0;
+  const initOnly = url.searchParams.get('init') === '1';
 
   // 参数全部通过 ? 占位符绑定，杜绝 SQL 注入
+  const contactWhere = ' WHERE user_id = ? AND contact_type = ? AND contact_id = ?';
+  const contactParams = [userId, contactType || 'user', contactId || 'default'];
+
+  // R-16：短轮询在游标未知时先取该联系人当前最大 id 作为基准（与长轮询 init 语义一致），
+  // 避免把 0 当作已知游标传 since_id=0 而拉到该联系人最旧的 100 条。
+  if (initOnly) {
+    const row = await env.DB.prepare(
+      `SELECT COALESCE(MAX(id), 0) AS maxId FROM messages${contactWhere}`
+    ).bind(...contactParams).first();
+    return json({ init: true, cursor: Number(row && row.maxId) || 0 });
+  }
+
   let query = `
     SELECT id, username, content, created_at, contact_type, contact_id
-    FROM messages
-    WHERE user_id = ? AND contact_type = ? AND contact_id = ?
+    FROM messages${contactWhere}
   `;
-  const params = [userId, contactType || 'user', contactId || 'default'];
+  const params = [...contactParams];
 
   let ascending = false;
   if (hasSinceId) {

@@ -221,13 +221,18 @@
   color: var(--text-primary);
   cursor: pointer;
   text-decoration: none;
-  transition: background-color var(--transition-fast), transform var(--transition-fast), border-color var(--transition-fast);
+  box-shadow: none;
+  transition: background-color var(--transition-fast), transform var(--transition-fast),
+              border-color var(--transition-fast), box-shadow var(--transition-fast), filter var(--transition-fast);
 }
-.studio-btn:hover {
+.studio-btn:not(:disabled):hover {
   background: var(--hover-bg);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
 }
-.studio-btn:active {
+.studio-btn:not(:disabled):active {
   transform: scale(0.98);
+  box-shadow: none;
 }
 .studio-btn.primary {
   background: var(--primary-gradient);
@@ -235,9 +240,11 @@
   border-color: transparent;
   font-weight: 600;
 }
-.studio-btn.primary:hover {
-  background: var(--primary-hover);
+.studio-btn.primary:not(:disabled):hover {
+  /* 主按钮保持渐变，用亮度变化过渡，避免 hover 时渐变瞬间变成纯色 */
+  background: var(--primary-gradient);
   color: var(--accent-text);
+  filter: brightness(0.94);
 }
 .studio-btn.danger {
   color: #b3261e;
@@ -276,6 +283,7 @@
 }
 .studio-seg button:hover {
   color: var(--text-primary);
+  background: var(--hover-bg);
 }
 .studio-seg button.active {
   background: var(--card-bg);
@@ -725,7 +733,8 @@
     transition: none;
   }
   .accent-tile:hover,
-  .choice-tile:hover {
+  .choice-tile:hover,
+  .studio-btn:hover {
     transform: none;
   }
 }
@@ -744,6 +753,11 @@
   color: var(--text-primary);
   outline: none;
   min-width: 0;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
+}
+.studio-input:hover,
+.studio-select:hover {
+  border-color: var(--text-secondary);
 }
 .studio-input {
   flex: 1;

@@ -501,40 +501,13 @@
     }
 
     // ======================== 更新日志 ========================
-    async function openChangelog() {
-        if (typeof createModal !== 'function') { window.open('/CHANGELOG.md', '_blank'); return; }
-        var m = createModal();
-        m.container.style.maxWidth = '660px';
-        m.container.style.width = '92%';
-        m.container.innerHTML =
-            '<div class="modal-header"><h2><i class="fas fa-book"></i> 更新日志</h2>' +
-            '<button type="button" class="close-btn" data-close>&times;</button></div>' +
-            '<div class="modal-body"><div class="studio-changelog"><i class="fas fa-spinner fa-spin"></i> 加载中…</div></div>';
-        m.container.querySelector('[data-close]').addEventListener('click', function () {
-            closeModalElement(m.overlay);
-        });
-        var content = m.container.querySelector('.studio-changelog');
-        try {
-            // 更新日志：大版本文件夹 / 小版本文件（1.0.1 → /update_log/1.X/1.0.md），回退 /CHANGELOG.md
-            var vp = String(window.APP_VERSION || '').split('.');
-            var urls = [];
-            if (vp.length >= 2 && /^\d+$/.test(vp[0]) && /^\d+$/.test(vp[1])) {
-                urls.push('/update_log/' + vp[0] + '.X/' + vp[0] + '.' + vp[1] + '.md');
-            }
-            urls.push('/CHANGELOG.md');
-            var res = null;
-            for (var i = 0; i < urls.length; i++) {
-                var r = await fetch(urls[i], { cache: 'no-cache' });
-                if (r.ok) { res = r; break; }
-            }
-            if (!res) throw new Error('HTTP 404');
-            var md = await res.text();
-            var html = (window.marked && marked.parse) ? marked.parse(md) : '<pre>' + esc(md) + '</pre>';
-            if (window.DOMPurify) html = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
-            content.innerHTML = html;
-        } catch (e) {
-            content.innerHTML = '<div class="studio-hint">暂无更新日志</div>';
+    // 统一走 /js/changelog.js 的站内弹窗（与聊天页、账户页一致）。
+    function openChangelog() {
+        if (window.PChatChangelog && typeof window.PChatChangelog.open === 'function') {
+            window.PChatChangelog.open();
+            return;
         }
+        window.open('/CHANGELOG.md', '_blank', 'noopener');
     }
 
     // ======================== 界面状态同步 ========================
@@ -624,7 +597,7 @@
     // ======================== 初始化 ========================
     function init() {
         Array.prototype.forEach.call(document.querySelectorAll('[data-app-version]'), function (n) {
-            n.textContent = 'v' + (window.APP_VERSION || '1.1.3');
+            n.textContent = 'v' + (window.APP_VERSION || '1.2.3');
         });
 
         if (!E) {

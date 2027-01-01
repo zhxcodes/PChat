@@ -21,6 +21,8 @@
             if (p.indexOf('/docs') === 0) return 'docs';
             if (p.indexOf('/admin') === 0) return 'admin';
             if (p === '/studio' || p === '/studio.html') return 'studio';
+            if (p === '/account' || p === '/account.html') return 'account';
+            if (p === '/role' || p === '/role.html') return 'role';
             if (p === '/' || p === '/index.html') return 'chat';
             return 'other';
         } catch (e) { return 'other'; }

@@ -349,16 +349,21 @@ function renderContacts() {
             continue;
         }
 
-        // 0.14.4：列表不再展示「温度 / Top P / 最大令牌」（手机端太拥挤），
-        // 这些参数仍在编辑弹窗里可查可改。
+        // 1.2.0：AI 角色的编辑迁到独立「角色工作台」/role?contact=...；
+        // 普通联系人（非 AI）仍沿用轻量编辑弹窗。
+        const editAction = isAI
+            ? `<button class="action-btn" data-open-role="${contact.id}" data-contact-id="${escapeHtml(contact.contact_id)}">
+                    <i class="fas fa-star-and-crescent"></i> 工作台
+                </button>`
+            : `<button class="action-btn" data-id="${contact.id}" data-contact-id="${escapeHtml(contact.contact_id)}">
+                    <i class="fas fa-edit"></i> 编辑
+                </button>`;
         html += `
             <tr>
                 <td>${typeBadge}</td>
                 <td><strong>${escapeHtml(contact.display_name)}</strong></td>
                 <td class="row-actions">
-                    <button class="action-btn" data-id="${contact.id}" data-contact-id="${escapeHtml(contact.contact_id)}">
-                        <i class="fas fa-edit"></i> 编辑
-                    </button>
+                    ${editAction}
                     <button class="action-btn" data-export-id="${contact.id}" data-export-name="${escapeHtml(contact.display_name)}" data-export-cid="${escapeHtml(contact.contact_id)}">
                         <i class="fas fa-file-export"></i> 导出
                     </button>
@@ -387,6 +392,11 @@ function renderContacts() {
         });
     });
 
+    document.querySelectorAll('.action-btn[data-open-role]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            window.location.href = '/role?contact=' + encodeURIComponent(btn.dataset.contactId || '');
+        });
+    });
     document.querySelectorAll('.action-btn[data-id]').forEach(btn => {
         btn.addEventListener('click', () => {
             const id = parseInt(btn.dataset.id);

@@ -17,6 +17,11 @@
 // 发送给后端的 provider 配置（全局设置）
 // 安全：不再下发 apiKey —— API Key 只存在于服务端环境变量（DEEPSEEK_API_KEY）
 function getProviderPayload() {
+    // 1.2.0：优先用多配置模块的当前配置（configId 决定服务端使用哪条配置的地址与 Key）
+    if (window.AIConfigs && typeof window.AIConfigs.getProviderPayload === 'function') {
+        const cfg = window.AIConfigs.getProviderPayload();
+        if (cfg) return cfg;
+    }
     const p = {};
     if (aiProvider.apiBase) p.apiBase = aiProvider.apiBase;
     if (aiProvider.model) p.model = aiProvider.model;
@@ -30,142 +35,135 @@ function updateOnlineCount(apiOk) {
     onlineCountSpan.textContent = apiOk ? '1人在线' : '0人在线';
 }
 
-// ======================== AI 设置模态（点击 AI 头像） ========================
+// ======================== AI 模型设置弹窗（快捷：模型/API 配置 + 当前角色参数） ========================
+// 1.2.0：聊天标题栏「AI 模型设置」按钮与 AI 头像打开拟态框；
+// 只做两件事：更换已保存的模型/API 配置（AIConfigs，切换立即生效）与调整当前角色参数（PUT /api/contacts/:id）；
+// 提示词、记忆等完整设置仍在角色工作台 /role。
+const AI_SETTING_PARAMS = [
+    { key: 'temperature', id: 'ai-set-temperature', label: '温度 (Temperature)', min: 0, max: 2, step: 0.05, digits: 2, def: 0.7 },
+    { key: 'top_p', id: 'ai-set-top-p', label: 'Top P', min: 0, max: 1, step: 0.05, digits: 2, def: 0.9 },
+    { key: 'max_tokens', id: 'ai-set-max-tokens', label: '最大令牌数 (Max Tokens)', min: 256, max: 8192, step: 128, digits: 0, def: 2048 },
+    { key: 'frequency_penalty', id: 'ai-set-freq-penalty', label: '频率惩罚 (Frequency Penalty)', min: -2, max: 2, step: 0.1, digits: 1, def: 0 },
+    { key: 'presence_penalty', id: 'ai-set-pres-penalty', label: '存在惩罚 (Presence Penalty)', min: -2, max: 2, step: 0.1, digits: 1, def: 0 },
+    { key: 'memory_window', id: 'ai-set-memory-window', label: '记忆窗口 (Memory Window)', min: 10, max: 100, step: 5, digits: 0, def: 30 },
+    { key: 'context_window', id: 'ai-set-context-window', label: '上下文长度 (Context Window)', min: 5, max: 100, step: 5, digits: 0, def: 20 },
+];
+
+function aiParamValue(p, raw) {
+    const n = Number(raw);
+    if (raw === null || raw === undefined || raw === '' || !isFinite(n)) return p.def;
+    return Math.min(p.max, Math.max(p.min, n));
+}
+
+function aiParamText(p, val) {
+    return p.digits ? Number(val).toFixed(p.digits) : String(Math.round(Number(val)));
+}
+
+function renderAiSettingsParams() {
+    const box = document.getElementById('ai-settings-params');
+    if (!box) return;
+    const c = currentContact || {};
+    box.innerHTML = AI_SETTING_PARAMS.map((p) => {
+        const val = aiParamValue(p, c[p.key]);
+        return '<div class="form-group ai-settings-param">' +
+            '<label for="' + p.id + '">' +
+                '<span class="ai-settings-param-name">' + p.label + '</span>' +
+                '<span class="ai-settings-param-right">' +
+                    '<span class="ai-settings-value" id="' + p.id + '-val">' + aiParamText(p, val) + '</span>' +
+                    '<button type="button" class="param-info-btn" data-param="' + p.key + '" title="参数详情" aria-label="' + p.label + ' 参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>' +
+                '</span>' +
+            '</label>' +
+            '<input type="range" id="' + p.id + '" data-param-key="' + p.key + '" min="' + p.min + '" max="' + p.max + '" step="' + p.step + '" value="' + val + '">' +
+        '</div>';
+    }).join('');
+    box.querySelectorAll('input[type="range"]').forEach((range) => {
+        const def = AI_SETTING_PARAMS.find((x) => x.id === range.id);
+        const out = document.getElementById(range.id + '-val');
+        range.addEventListener('input', () => {
+            if (out && def) out.textContent = aiParamText(def, range.value);
+        });
+    });
+    if (typeof window.bindParamInfoButtons === 'function') window.bindParamInfoButtons(box);
+}
+
+function readAiSettingsParams() {
+    const payload = {};
+    AI_SETTING_PARAMS.forEach((p) => {
+        const el = document.getElementById(p.id);
+        if (!el) return;
+        const n = Number(el.value);
+        if (!isFinite(n)) return;
+        payload[p.key] = p.digits ? n : Math.round(n);
+    });
+    return payload;
+}
+
 function openAiSettings() {
     if (!currentContact || currentContact.contact_type !== 'ai') return;
     const modal = document.getElementById('ai-settings-modal');
-    const title = document.getElementById('ai-settings-title');
-    if (title) title.textContent = currentContact.display_name + ' · 设置';
-
-    // 模型（全局）
-    const modelInput = document.getElementById('ai-settings-model');
-    if (modelInput) modelInput.value = aiProvider.model || '';
-    document.querySelectorAll('.model-options .settings-option-btn').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.model === (aiProvider.model || ''));
-    });
-
-    // AI 参数（当前联系人）
-    const temp = currentContact.temperature ?? 0.7;
-    const topP = currentContact.top_p ?? 0.9;
-    const maxT = currentContact.max_tokens ?? 2048;
-    const freqP = currentContact.frequency_penalty ?? 0;
-    const presP = currentContact.presence_penalty ?? 0;
-    const memWin = currentContact.memory_window ?? 30;
-    const ctxWin = currentContact.context_window ?? 20;
-    const setRange = (id, val) => {
-        const el = document.getElementById(id);
-        if (el) el.value = val;
+    if (!modal) return;
+    renderAiSettingsParams();
+    const statusEl = document.getElementById('ai-settings-status');
+    if (statusEl) statusEl.textContent = '';
+    const sel = document.getElementById('ai-settings-model');
+    const hint = document.getElementById('ai-settings-model-hint');
+    const applySelect = () => {
+        if (!window.AIConfigs || !sel) return;
+        window.AIConfigs.bindSelect(sel, hint, (cfg) => {
+            if (typeof showToast === 'function') showToast('已切换模型配置：' + (cfg.name || cfg.apiBase), 'success');
+        });
     };
-    setRange('ai-temp', temp);
-    setRange('ai-topp', topP);
-    setRange('ai-max-tokens', maxT);
-    setRange('ai-freq-penalty', freqP);
-    setRange('ai-pres-penalty', presP);
-    setRange('ai-memory-window', memWin);
-    setRange('ai-context-window', ctxWin);
-    const td = document.getElementById('ai-temp-display'); if (td) td.textContent = Number(temp).toFixed(2);
-    const pd = document.getElementById('ai-topp-display'); if (pd) pd.textContent = Number(topP).toFixed(2);
-    const md = document.getElementById('ai-max-tokens-display'); if (md) md.textContent = maxT;
-    const fd = document.getElementById('ai-freq-penalty-display'); if (fd) fd.textContent = Number(freqP).toFixed(1);
-    const gd = document.getElementById('ai-pres-penalty-display'); if (gd) gd.textContent = Number(presP).toFixed(1);
-    const wd = document.getElementById('ai-memory-window-display'); if (wd) wd.textContent = memWin;
-    const xd = document.getElementById('ai-context-window-display'); if (xd) xd.textContent = ctxWin;
-    const avatarInput = document.getElementById('ai-settings-avatar');
-    if (avatarInput) avatarInput.value = currentContact.avatar || '';
-    // 顶部头像预览（无配置时显示机器人图标）
-    setModalAvatar(document.getElementById('ai-settings-avatar-preview'), currentContact.avatar || '', 'fa-robot');
-
-    if (modal) showModal(modal);
+    applySelect();
+    if (window.AIConfigs) window.AIConfigs.refresh().then(applySelect).catch(() => {});
+    const roleLink = document.getElementById('ai-settings-open-role');
+    if (roleLink) roleLink.href = '/role?contact=' + encodeURIComponent(currentContact.contact_id);
+    showModal(modal);
 }
 
 function initAiSettingsModal() {
     const modal = document.getElementById('ai-settings-modal');
+    if (!modal) return;
+    const close = () => hideModal(modal);
     const closeBtn = document.getElementById('close-ai-settings');
-    const saveBtn = document.getElementById('save-ai-settings');
-    const modelInput = document.getElementById('ai-settings-model');
-
-    const bindRange = (rangeId, displayId, digits) => {
-        const range = document.getElementById(rangeId);
-        const display = document.getElementById(displayId);
-        if (range && display) {
-            range.addEventListener('input', () => {
-                display.textContent = digits ? Number(range.value).toFixed(digits) : range.value;
+    if (closeBtn) closeBtn.addEventListener('click', close);
+    const cancelBtn = document.getElementById('ai-settings-cancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', close);
+    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+    const saveBtn = document.getElementById('ai-settings-save');
+    if (!saveBtn) return;
+    saveBtn.addEventListener('click', async () => {
+        if (!currentContact || currentContact.contact_type !== 'ai') return;
+        const statusEl = document.getElementById('ai-settings-status');
+        const payload = readAiSettingsParams();
+        const original = saveBtn.innerHTML;
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 保存中…';
+        try {
+            const res = await fetchWithAuth('/api/contacts/' + encodeURIComponent(currentContact.id), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
             });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || '保存失败');
+            const merged = Object.assign({}, currentContact, data || {}, payload);
+            currentContact = merged;
+            if (Array.isArray(contacts)) {
+                const idx = contacts.findIndex((x) => x && x.id === merged.id);
+                if (idx >= 0) contacts[idx] = Object.assign({}, contacts[idx], merged);
+            }
+            if (statusEl) statusEl.textContent = '参数已保存';
+            if (typeof showToast === 'function') showToast('角色参数已保存', 'success');
+            hideModal(modal);
+        } catch (err) {
+            if (err.message === '未授权' || err.message === '未登录') return;
+            if (statusEl) statusEl.textContent = '保存失败：' + err.message;
+            if (typeof showToast === 'function') showToast('保存失败: ' + err.message, 'error');
+        } finally {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = original;
         }
-    };
-    bindRange('ai-temp', 'ai-temp-display', 2);
-    bindRange('ai-topp', 'ai-topp-display', 2);
-    bindRange('ai-max-tokens', 'ai-max-tokens-display', 0);
-    bindRange('ai-freq-penalty', 'ai-freq-penalty-display', 1);
-    bindRange('ai-pres-penalty', 'ai-pres-penalty-display', 1);
-    bindRange('ai-memory-window', 'ai-memory-window-display', 0);
-    bindRange('ai-context-window', 'ai-context-window-display', 0);
-
-    // 参数详情按钮（右上角 ⓘ）
-    if (window.bindParamInfoButtons) bindParamInfoButtons(modal);
-
-    // 头像路径输入时实时预览
-    const avatarInputEl = document.getElementById('ai-settings-avatar');
-    if (avatarInputEl) {
-        avatarInputEl.addEventListener('input', () => {
-            setModalAvatar(document.getElementById('ai-settings-avatar-preview'), avatarInputEl.value.trim(), 'fa-robot');
-        });
-    }
-
-    document.querySelectorAll('.model-options .settings-option-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            if (modelInput) modelInput.value = btn.dataset.model;
-            document.querySelectorAll('.model-options .settings-option-btn').forEach(b =>
-                b.classList.toggle('active', b === btn));
-        });
     });
-
-    if (closeBtn) closeBtn.addEventListener('click', () => hideModal(modal));
-    if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) hideModal(modal); });
-
-    if (saveBtn) {
-        saveBtn.addEventListener('click', async () => {
-            if (!currentContact) return;
-            // 模型（全局）
-            const m = modelInput ? modelInput.value.trim() : '';
-            if (m) {
-                aiProvider.model = m;
-                saveAiProvider(aiProvider);
-            }
-            // AI 参数 + 头像（当前联系人，数据库）
-            const temperature = parseFloat(document.getElementById('ai-temp').value);
-            const top_p = parseFloat(document.getElementById('ai-topp').value);
-            const max_tokens = parseInt(document.getElementById('ai-max-tokens').value, 10);
-            const frequency_penalty = parseFloat(document.getElementById('ai-freq-penalty').value);
-            const presence_penalty = parseFloat(document.getElementById('ai-pres-penalty').value);
-            const memory_window = parseInt(document.getElementById('ai-memory-window').value, 10);
-            const context_window = parseInt(document.getElementById('ai-context-window').value, 10);
-            const avatar = (document.getElementById('ai-settings-avatar') || {}).value || '';
-            try {
-                const res = await fetchWithAuth(`/api/contacts/${currentContact.id}`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ temperature, top_p, max_tokens, frequency_penalty, presence_penalty, memory_window, context_window, avatar: avatar.trim() })
-                });
-                if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    throw new Error(err.error || '保存失败');
-                }
-                const updated = await res.json();
-                // 更新内存与缓存
-                const idx = contacts.findIndex(c => c.id === currentContact.id);
-                if (idx !== -1) {
-                    contacts[idx] = { ...contacts[idx], ...updated };
-                    currentContact = contacts[idx];
-                    setContactsCache(contacts);
-                }
-                showToast('已保存 ✅', 'success');
-                hideModal(modal);
-            } catch (err) {
-                if (err.message !== '未授权') showToast('保存失败: ' + err.message, 'error');
-            }
-        });
-    }
 }
 
 // ======================== 模型/接口 全局设置 ========================
@@ -467,7 +465,7 @@ function initClearHistory() {
 // ======================== 版本号 / 更新日志（关于项目） ========================
 // 版本号唯一来源是 static/js/version.js（0.11.0 起独立成文件，管理页也要用）；
 // 这里保留兜底，万一某个页面漏引 version.js 也不会显示 undefined。
-window.APP_VERSION = window.APP_VERSION || '1.1.3';
+window.APP_VERSION = window.APP_VERSION || '1.2.3';
 
 // 回填页面上所有 [data-app-version] 占位（设置面板「关于项目」）
 function fillVersionLabels() {
@@ -476,99 +474,13 @@ function fillVersionLabels() {
     });
 }
 
-// 更新日志：createModal() 建框 → fetch CHANGELOG.md → marked 解析 → DOMPurify 清洗
+// 更新日志：统一走 /js/changelog.js 的站内弹窗（marked 渲染 + DOMPurify 清洗）。
+// 保留全局 openChangelog 供登录页 / 设置面板 / 命令面板调用。
 async function openChangelog() {
-    const { overlay, container } = createModal();
-    container.style.maxWidth = '640px';
-    container.style.width = '92%';
-    container.innerHTML = `
-        <div class="modal-header">
-            <h2><i class="fas fa-book"></i> 更新日志</h2>
-            <button type="button" class="close-btn" id="changelog-close">&times;</button>
-        </div>
-        <div class="modal-body">
-            <div class="changelog-content">
-                <div class="commitments-empty"><i class="fas fa-spinner fa-spin"></i> 加载中...</div>
-            </div>
-        </div>
-        <div class="changelog-footer">
-            <a class="btn-secondary" href="https://bypc.us.ci/docs/" target="_blank" rel="noopener">
-                <i class="fas fa-book-open"></i> 使用手册
-            </a>
-        </div>
-    `;
-
-    const content = container.querySelector('.changelog-content');
-    const close = () => closeModalElement(overlay);
-    container.querySelector('#changelog-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-
-    try {
-        // 更新日志按大版本拆分：static/update_log/<major>.x/<major>.x.md
-        // 优先读当前大版本（弹窗只展示本大版本 + 折叠历史版本，加载更快），
-        // 取不到再回退 /CHANGELOG.md 索引（老部署 / 版本号缺失时兜底）。
-        const md = await fetchChangelogMarkdown();
-        let html;
-        if (window.marked && typeof window.marked.parse === 'function') {
-            html = window.marked.parse(md);
-        } else {
-            html = '<pre>' + escapeHtml(md) + '</pre>';
-        }
-        if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
-            html = window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
-        }
-        content.innerHTML = html;
-        collapseOldVersions(content);
-    } catch (e) {
-        content.innerHTML = '<div class="commitments-empty">暂无更新日志</div>';
+    if (window.PChatChangelog && typeof window.PChatChangelog.open === 'function') {
+        return window.PChatChangelog.open();
     }
-}
-
-// 读取更新日志 Markdown。日志结构是「大版本文件夹 / 小版本文件」：
-//   1.0.1 → /update_log/1.X/1.0.md
-// 版本号取自 window.APP_VERSION，取不到再退回根入口 /CHANGELOG.md，
-// 因此发新小版本（1.1）或新大版本（2.0）都不需要改这里。
-async function fetchChangelogMarkdown() {
-    const parts = String(window.APP_VERSION || '').split('.');
-    const urls = [];
-    if (parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
-        urls.push(`/update_log/${parts[0]}.X/${parts[0]}.${parts[1]}.md`);
-    }
-    urls.push('/CHANGELOG.md');
-
-    let lastErr = null;
-    for (const url of urls) {
-        try {
-            const res = await fetch(url, { cache: 'no-cache' });
-            if (res.ok) return await res.text();
-            lastErr = new Error('HTTP ' + res.status);
-        } catch (e) {
-            lastErr = e;
-        }
-    }
-    throw lastErr || new Error('更新日志不可用');
-}
-
-// 更新日志折叠：保留第一个版本（第一个 h2 及其后内容），其余收进 <details>
-// 只搬运已 sanitize 过的节点，不拼接 HTML 字符串
-function collapseOldVersions(root) {    const versions = root.querySelectorAll('h2');
-    if (versions.length < 2) return;
-
-    const details = document.createElement('details');
-    details.className = 'changelog-archive';
-    const summary = document.createElement('summary');
-    summary.textContent = '查看历史版本';
-    details.appendChild(summary);
-
-    // 从第二个版本标题开始，后面所有节点整体移入折叠面板
-    const moved = [];
-    let node = versions[1];
-    while (node) {
-        moved.push(node);
-        node = node.nextSibling;
-    }
-    for (const n of moved) details.appendChild(n);
-    root.appendChild(details);
+    window.open('/CHANGELOG.md', '_blank', 'noopener');
 }
 
 window.openChangelog = openChangelog;

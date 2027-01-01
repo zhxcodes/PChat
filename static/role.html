@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>角色工作台 · Personal Chat</title>
+    <link rel="icon" href="/favicon.svg" id="app-favicon">
+    <script>
+        (function () {
+            var t = 'light';
+            try { t = localStorage.getItem('theme') || 'light'; } catch (e) {}
+            if (t !== 'system') document.documentElement.setAttribute('data-theme', t);
+            try {
+                document.documentElement.setAttribute('data-accent', localStorage.getItem('enh_accent') || 'graphite');
+                document.documentElement.setAttribute('data-fontsize', localStorage.getItem('enh_fontsize') || 'normal');
+                document.documentElement.setAttribute('data-density', localStorage.getItem('enh_density') || 'normal');
+            } catch (e) {}
+        })();
+    </script>
+    <link rel="stylesheet" href="/vendor/font-awesome/css/all.min.css">
+    <link rel="stylesheet" href="/css/theme.css">
+    <link rel="stylesheet" href="/css/base.css">
+    <link rel="stylesheet" href="/css/components.css">
+    <link rel="stylesheet" href="/css/studio.css">
+    <link rel="stylesheet" href="/css/pages.css">
+    <link rel="stylesheet" href="/css/role.css">
+    <script src="/js/vitals.js" defer></script>
+</head>
+<body class="studio-body pages-body role-body">
+
+    <a class="studio-skip" href="#roleMain">跳到主要内容</a>
+
+    <header class="studio-topbar pages-topbar role-topbar">
+        <a class="studio-back" href="/" aria-label="返回聊天">
+            <i class="fas fa-chevron-left" aria-hidden="true"></i><span>返回聊天</span>
+        </a>
+        <div class="studio-brand"><i class="fas fa-star-and-crescent" aria-hidden="true"></i> 角色工作台</div>
+
+        <div class="role-bar" id="roleBar">
+            <label class="role-select-wrap">
+                <span class="pages-sr-only">切换角色</span>
+                <select id="roleSelect" class="studio-select role-select" aria-label="切换角色" disabled>
+                    <option value="">加载角色中…</option>
+                </select>
+            </label>
+            <div class="role-ident">
+                <div class="role-avatar" id="roleAvatar" aria-hidden="true"><i class="fas fa-robot"></i></div>
+                <div class="role-ident-text">
+                    <strong id="roleTitle">角色加载中…</strong>
+                    <div class="role-badges">
+                        <span class="role-badge" id="roleMood">心情：—</span>
+                        <span class="role-badge" id="roleIntimacy">亲密度：—</span>
+                        <span class="role-badge" id="roleStage">关系：—</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="pages-top-tools">
+            <a class="studio-btn pages-account-link" href="/account"><i class="fas fa-user-gear" aria-hidden="true"></i><span>账户设置</span></a>
+            <span class="studio-version" data-app-version>v1.0.0</span>
+        </div>
+    </header>
+
+    <main class="role-layout" id="roleMain">
+
+        <div class="role-status-bar" id="roleStatus" role="status" aria-live="polite">正在加载角色…</div>
+
+        <!-- 分区一：基础与参数 -->
+        <section class="studio-card pages-card role-section" id="roleBasics">
+            <div class="studio-card-head">
+                <h2><i class="fas fa-sliders" aria-hidden="true"></i> 基础与参数</h2>
+                <span class="studio-hint">名称、头像、模型与 7 个 AI 参数；保存后写入当前角色（按 contact_id 隔离）</span>
+            </div>
+            <div class="role-basics-preview">
+                <div class="role-avatar-preview" id="roleAvatarPreview" aria-hidden="true"><i class="fas fa-robot"></i></div>
+                <div class="role-basics-preview-text">头像预览：填写下方头像路径会实时同步到这里、顶部角色条与聊天列表。</div>
+            </div>
+            <div class="pages-form role-form-grid">
+                <div class="form-group">
+                    <label for="roleNameInput">显示名称</label>
+                    <input type="text" id="roleNameInput" class="studio-input" maxlength="100" placeholder="角色显示名">
+                </div>
+                <div class="form-group">
+                    <label for="roleAvatarInput">头像路径（如 images/a.png，留空使用默认）</label>
+                    <input type="text" id="roleAvatarInput" class="studio-input" maxlength="500" placeholder="images/a.png">
+                </div>
+                <div class="form-group">
+                    <label for="roleModelInput">模型 / API 地址（选择已保存的配置，立即切换）</label>
+                    <select id="roleModelInput" class="studio-select"></select>
+                    <span class="studio-hint" id="roleModelHint">加载已保存的 API 配置…</span>
+                    <a class="role-account-link" href="/account#accountModel"><i class="fas fa-sliders" aria-hidden="true"></i> 管理 API 地址与 Key</a>
+                </div>
+            </div>
+
+            <div class="role-params">
+                <div class="form-group">
+                    <label class="param-label" for="role-temp">
+                        <span>温度 (Temperature)</span>
+                        <span class="param-controls">
+                            <span class="param-value" id="role-temp-display">0.70</span>
+                            <button type="button" class="param-info-btn" data-param="temperature" title="参数详情" aria-label="温度参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>
+                        </span>
+                    </label>
+                    <input type="range" id="role-temp" min="0" max="2" step="0.05" value="0.7">
+                </div>
+                <div class="form-group">
+                    <label class="param-label" for="role-topp">
+                        <span>Top P</span>
+                        <span class="param-controls">
+                            <span class="param-value" id="role-topp-display">0.90</span>
+                            <button type="button" class="param-info-btn" data-param="top_p" title="参数详情" aria-label="Top P 参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>
+                        </span>
+                    </label>
+                    <input type="range" id="role-topp" min="0" max="1" step="0.05" value="0.9">
+                </div>
+                <div class="form-group">
+                    <label class="param-label" for="role-max-tokens">
+                        <span>Max Tokens</span>
+                        <span class="param-controls">
+                            <span class="param-value" id="role-max-tokens-display">2048</span>
+                            <button type="button" class="param-info-btn" data-param="max_tokens" title="参数详情" aria-label="Max Tokens 参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>
+                        </span>
+                    </label>
+                    <input type="range" id="role-max-tokens" min="256" max="8192" step="128" value="2048">
+                </div>
+                <div class="form-group">
+                    <label class="param-label" for="role-freq-penalty">
+                        <span>频率惩罚 (Frequency Penalty)</span>
+                        <span class="param-controls">
+                            <span class="param-value" id="role-freq-penalty-display">0.0</span>
+                            <button type="button" class="param-info-btn" data-param="frequency_penalty" title="参数详情" aria-label="频率惩罚参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>
+                        </span>
+                    </label>
+                    <input type="range" id="role-freq-penalty" min="-2" max="2" step="0.1" value="0">
+                </div>
+                <div class="form-group">
+                    <label class="param-label" for="role-pres-penalty">
+                        <span>存在惩罚 (Presence Penalty)</span>
+                        <span class="param-controls">
+                            <span class="param-value" id="role-pres-penalty-display">0.0</span>
+                            <button type="button" class="param-info-btn" data-param="presence_penalty" title="参数详情" aria-label="存在惩罚参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>
+                        </span>
+                    </label>
+                    <input type="range" id="role-pres-penalty" min="-2" max="2" step="0.1" value="0">
+                </div>
+                <div class="form-group">
+                    <label class="param-label" for="role-memory-window">
+                        <span>记忆窗口 (Memory Window)</span>
+                        <span class="param-controls">
+                            <span class="param-value" id="role-memory-window-display">30</span>
+                            <button type="button" class="param-info-btn" data-param="memory_window" title="参数详情" aria-label="记忆窗口参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>
+                        </span>
+                    </label>
+                    <input type="range" id="role-memory-window" min="10" max="100" step="5" value="30">
+                    <span class="avatar-size-hint"><i class="fas fa-brain" aria-hidden="true"></i>每攒够 N 条消息自动提炼一条长期记忆</span>
+                </div>
+                <div class="form-group">
+                    <label class="param-label" for="role-context-window">
+                        <span>上下文长度 (Context Window)</span>
+                        <span class="param-controls">
+                            <span class="param-value" id="role-context-window-display">20</span>
+                            <button type="button" class="param-info-btn" data-param="context_window" title="参数详情" aria-label="上下文长度参数详情"><i class="fas fa-circle-info" aria-hidden="true"></i></button>
+                        </span>
+                    </label>
+                    <input type="range" id="role-context-window" min="5" max="100" step="5" value="20">
+                    <span class="avatar-size-hint"><i class="fas fa-comments" aria-hidden="true"></i>每次发送给 AI 的最近聊天消息条数</span>
+                </div>
+            </div>
+
+            <div class="pages-form-foot">
+                <button type="button" id="saveRoleBasics" class="studio-btn primary"><i class="fas fa-save" aria-hidden="true"></i> 保存基础与参数</button>
+                <span class="pages-status" id="roleBasicsStatus" role="status"></span>
+            </div>
+        </section>
+
+        <!-- 分区二：人设与安全 -->
+        <section class="studio-card pages-card role-section" id="rolePersona">
+            <div class="studio-card-head">
+                <h2><i class="fas fa-mask" aria-hidden="true"></i> 人设与安全</h2>
+                <span class="studio-hint">沿用现有后端字段：角色提示词 / 角色元数据 / 账号安全词（独立保存）</span>
+            </div>
+            <div class="pages-form">
+                <div class="form-group">
+                    <label for="rolePrompt">角色提示词（覆盖系统提示词的人设部分，最多 20000 字）</label>
+                    <textarea id="rolePrompt" class="studio-input pages-textarea pages-textarea-lg" rows="7" maxlength="20000" placeholder="描述角色的性格、背景与说话方式…"></textarea>
+                </div>
+                <div class="role-form-grid">
+                    <div class="form-group">
+                        <label for="roleGreeting">开场白（最多 500 字）</label>
+                        <textarea id="roleGreeting" class="studio-input pages-textarea" rows="2" maxlength="500"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label for="roleFormat">回复格式要求（最多 500 字）</label>
+                        <textarea id="roleFormat" class="studio-input pages-textarea" rows="2" maxlength="500"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label for="roleScene">当前场景（最多 500 字）</label>
+                        <textarea id="roleScene" class="studio-input pages-textarea" rows="2" maxlength="500"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label for="roleAppearance">角色外貌（最多 500 字）</label>
+                        <textarea id="roleAppearance" class="studio-input pages-textarea" rows="2" maxlength="500"></textarea>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="roleSafeword">安全词（账号级，最多 200 字）</label>
+                    <input type="text" id="roleSafeword" class="studio-input" maxlength="200" placeholder="例如：暂停">
+                    <span class="studio-hint">聊天消息出现安全词时立即中止角色扮演；对所有角色生效（与 /account 的安全词为同一份）。导演词仅在聊天输入框临时使用，不持久化，因此这里不提供保存项。</span>
+                </div>
+                <div class="pages-form-foot">
+                    <button type="button" id="saveRolePersona" class="studio-btn primary"><i class="fas fa-save" aria-hidden="true"></i> 保存人设与安全</button>
+                    <span class="pages-status" id="rolePersonaStatus" role="status"></span>
+                </div>
+            </div>
+        </section>
+
+        <!-- 分区三：记忆可视化 -->
+        <section class="studio-card pages-card role-section role-memory-section" id="roleMemory">
+            <div class="studio-card-head">
+                <h2><i class="fas fa-star" aria-hidden="true"></i> 记忆星云</h2>
+                <span class="studio-hint">拖拽旋转 · 悬停看摘要 · 点击星点镜头飞近并展开详情（点空白拉回）。离盘心越远越接近遗忘，三道环就是 70% / 30% / 10% 分级线；实心带四芒 = 鲜活，实心 = 衰减中，空心环 = 濒临遗忘，极淡小点 = 已遗忘，菱形框 = 已钉住</span>
+            </div>
+
+            <div class="memory-stats" id="memoryStats" role="group" aria-label="记忆分布统计">
+                <div class="memory-stat"><span class="memory-stat-num" data-stat="total">0</span><span class="memory-stat-label">总数</span></div>
+                <div class="memory-stat is-fresh"><span class="memory-stat-num" data-stat="fresh">0</span><span class="memory-stat-label">鲜活</span></div>
+                <div class="memory-stat is-fading"><span class="memory-stat-num" data-stat="fading">0</span><span class="memory-stat-label">衰减中</span></div>
+                <div class="memory-stat is-critical"><span class="memory-stat-num" data-stat="critical">0</span><span class="memory-stat-label">濒临遗忘</span></div>
+                <div class="memory-stat is-forgotten"><span class="memory-stat-num" data-stat="forgotten">0</span><span class="memory-stat-label">已遗忘</span></div>
+            </div>
+
+            <div class="nebula-layout">
+                <div class="nebula-stage" id="nebulaStage">
+                    <canvas id="memoryNebula" aria-hidden="true"></canvas>
+                    <div class="nebula-legend" aria-hidden="true">
+                        <span><svg class="swatch sw-fresh" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 .5 7.9 6.1 13.5 7 7.9 7.9 7 13.5 6.1 7.9.5 7 6.1 6.1Z" fill="currentColor" opacity=".5"/><circle cx="7" cy="7" r="2.6" fill="currentColor"/></svg>鲜活</span>
+                        <span><svg class="swatch sw-fading" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="2.6" fill="currentColor"/></svg>衰减中</span>
+                        <span><svg class="swatch sw-critical" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="3.3" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="7" cy="7" r="1" fill="currentColor"/></svg>濒临遗忘</span>
+                        <span><svg class="swatch sw-forgotten" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="1.8" fill="none" stroke="currentColor" stroke-width="1"/></svg>已遗忘</span>
+                        <span><svg class="swatch sw-pinned" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 1.2 12.8 7 7 12.8 1.2 7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>已钉住</span>
+                        <span class="nebula-legend-note">离中心越远越接近遗忘 · 环 = 分级阈值</span>
+                    </div>
+                </div>
+                <aside class="memory-detail" id="memoryDetail" aria-live="polite" aria-label="记忆详情">
+                    <div class="memory-detail-empty">点击星点或下方列表查看记忆详情</div>
+                </aside>
+            </div>
+
+            <div class="memory-list-head">
+                <h3><i class="fas fa-list" aria-hidden="true"></i> 记忆列表（可键盘操作）</h3>
+                <label class="memory-sort-wrap">
+                    <span>排序</span>
+                    <select id="memorySort" class="studio-select" aria-label="记忆列表排序">
+                        <option value="importance">按重要度</option>
+                        <option value="last_accessed">按最近访问</option>
+                        <option value="risk">按衰减风险</option>
+                    </select>
+                </label>
+                <button type="button" id="memoryRefresh" class="studio-btn"><i class="fas fa-rotate" aria-hidden="true"></i> 刷新</button>
+            </div>
+            <ul class="memory-list" id="memoryList" aria-label="记忆列表">
+                <li class="memory-list-empty">加载中…</li>
+            </ul>
+            <div class="pages-status" id="memoryStatus" role="status"></div>
+        </section>
+
+        <div class="studio-foot">
+            Personal Chat · 角色工作台 · <span data-app-version>v1.0.0</span>
+        </div>
+    </main>
+
+    <script src="/js/version.js"></script>
+    <script src="/js/session-client.js"></script>
+    <script src="/js/ai-configs.js"></script>
+    <script src="/js/modal.js"></script>
+    <script src="/js/param-info.js"></script>
+    <script src="/js/memory-nebula.js"></script>
+    <script src="/js/role.js"></script>
+</body>
+</html>

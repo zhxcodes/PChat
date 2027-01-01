@@ -1,1 +1,0 @@
-import{_ as e,o as t,c as s,a3 as n}from"./chunks/framework.BO3KTxB1.js";const g=JSON.parse('{"title":"高级设置","description":"","frontmatter":{},"headers":[],"relativePath":"advanced.md","filePath":"advanced.md"}'),o={name:"advanced.md"};function r(d,a,p,i,l,c){return t(),s("div",null,[...a[0]||(a[0]=[n("",39)])])}const m=e(o,[["render",r]]);export{g as __pageData,m as default};

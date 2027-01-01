@@ -896,6 +896,27 @@ function bindEvents() {
     // 主密钥
     const genBtn = document.getElementById('genMasterKeyBtn');
     if (genBtn) genBtn.addEventListener('click', generateMasterKey);
+
+    // 一键检测（1.2.1）：运行环境绑定探测 + 全部功能开关就绪度
+    // 任何失败都必须弹窗说明原因（脚本未加载 / 线上后端是旧版 / 请求出错），不允许静默无反应
+    const probeBtn = document.getElementById('probeBtn');
+    if (probeBtn) probeBtn.addEventListener('click', async () => {
+        probeBtn.disabled = true;
+        try {
+            if (!window.AdminProbe || typeof window.AdminProbe.run !== 'function') {
+                throw new Error('检测脚本 admin-probe.js 未加载：发布缺少该文件，或浏览器缓存了旧页面。请按 Ctrl+F5 强刷后重试');
+            }
+            const data = await window.AdminProbe.run(adminFetch);
+            window.AdminProbe.render(data, SETTING_LABELS);
+        } catch (err) {
+            const msg = String((err && err.message) || err);
+            const box = document.getElementById('probeResult');
+            if (box) box.innerHTML = '<div class="empty">检测失败：' + esc(msg) + '</div>';
+            try { await showAlert('一键检测失败：' + msg); } catch (e) { /* 弹窗组件不可用时忽略 */ }
+        } finally {
+            probeBtn.disabled = false;
+        }
+    });
     const closeKey = document.getElementById('closeMasterKey');
     if (closeKey) closeKey.addEventListener('click', closeMasterKeyModal);
     const copyBtn = document.getElementById('copyMasterKey');

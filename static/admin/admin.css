@@ -82,6 +82,75 @@
     color: var(--admin-danger);
 }
 
+/* 1.2.1 一键检测：已关闭的开关（中性灰，非故障） */
+.status-pill.off {
+    background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+    color: var(--text-secondary);
+}
+
+/* ===== 一键检测结果（绑定探测 + 开关就绪度） ===== */
+.probe-result {
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.probe-section {
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: var(--card-bg);
+    padding: 10px 12px;
+}
+
+.probe-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 8px;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.probe-summary {
+    font-size: 0.72rem;
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
+.probe-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+}
+
+.probe-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    color: var(--text-primary);
+}
+
+.probe-pills {
+    display: inline-flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.probe-note {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+
+.probe-at {
+    font-size: 0.7rem;
+    color: var(--text-tertiary, var(--text-secondary));
+}
+
 /* ===== 工具栏 ===== */
 .toolbar {
     display: flex;

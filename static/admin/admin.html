@@ -61,9 +61,14 @@
         <section class="panel" id="systemPanel">
             <div class="panel-head">
                 <div class="panel-title"><i class="fas fa-wand-magic-sparkles"></i> 系统初始化</div>
-                <button id="genMasterKeyBtn" class="btn-accent">
-                    <i class="fas fa-key"></i> 生成随机主密钥
-                </button>
+                <div class="toolbar">
+                    <button id="probeBtn" class="btn-secondary">
+                        <i class="fas fa-stethoscope"></i> 一键检测
+                    </button>
+                    <button id="genMasterKeyBtn" class="btn-accent">
+                        <i class="fas fa-key"></i> 生成随机主密钥
+                    </button>
+                </div>
             </div>
             <p class="panel-desc">
                 主密钥（<code>SECRET_MASTER_KEY</code>）用于加密用户保存在数据库里的 API Key。
@@ -78,6 +83,8 @@
             <div class="status-grid" id="systemStatus">
                 <div class="status-item"><span>正在读取系统状态…</span></div>
             </div>
+            <!-- 1.2.1：运行环境绑定探测 + 全量功能开关就绪度（点「一键检测」执行） -->
+            <div id="probeResult" class="probe-result"></div>
         </section>
 
         <!-- ===== 功能开关（运行级配置） ===== -->
@@ -270,6 +277,7 @@
     <script src="/js/theme.js" defer></script>
     <!-- 图表库改为本地自托管（P3：jsdelivr 在部分网络会被重置；本地文件走 self 源，也不再受 CSP 外链限制） -->
     <script src="/js/vendor/echarts.min.js" defer></script>
-    <script src="admin.js" defer></script>
+    <script src="admin-probe.js?v=1.2.3" defer></script>
+    <script src="admin.js?v=1.2.3" defer></script>
 </body>
 </html>

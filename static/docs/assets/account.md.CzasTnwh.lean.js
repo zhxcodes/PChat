@@ -1,0 +1,1 @@
+import{_ as e,o,c as t,a3 as l}from"./chunks/framework.BQQJ5pYv.js";const p=JSON.parse('{"title":"账户与偏好","description":"","frontmatter":{},"headers":[],"relativePath":"account.md","filePath":"account.md"}'),r={name:"account.md"};function i(n,a,s,c,d,h){return o(),t("div",null,[...a[0]||(a[0]=[l("",25)])])}const g=e(r,[["render",i]]);export{p as __pageData,g as default};

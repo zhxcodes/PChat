@@ -46,8 +46,13 @@ function loadAiProvider() {
     return { apiBase: '', model: 'deepseek-flash' };
 }
 function saveAiProvider(p) {
-    // 安全：只持久化 apiBase / model（API Key 仅存在于服务端环境变量）
-    const safe = { apiBase: p?.apiBase || '', model: p?.model || 'deepseek-flash' };
+    // 安全：只持久化 apiBase / model / 配置选择，绝不写入 API Key
+    const safe = {
+        apiBase: p?.apiBase || '',
+        model: p?.model || 'deepseek-flash',
+        configId: p?.configId || '',
+        name: p?.name || '',
+    };
     localStorage.setItem(AI_PROVIDER_KEY, JSON.stringify(safe));
 }
 let aiProvider = loadAiProvider();
@@ -1373,6 +1378,10 @@ let sseModeSwitchTimer = null;
 // 会话代次（P1-1）：每次发起换票 / 停用接收器都自增；await 期间代次变化说明用户已切联系人、
 // 切接收模式或登出，旧请求必须作废，不能再用旧上下文创建 EventSource。
 let sseGeneration = 0;
+// R-15：SSE 也维护按联系人的真实游标；未知时由服务端先推 { init, cursor } 基准，
+// 建连 / 重连都携带 lastId，不再从 0 重放历史。
+let sseLastId = 0;
+let sseCursorKnown = false;
 const SSE_MAX_RETRY = 5;
 const LONG_POLL_GAP_MS = 1000;   // 长轮询：收到响应后的最小间隔（P2-4）
 
@@ -1384,6 +1393,8 @@ function stopAllReceivers() {
     if (longPollAbort) { try { longPollAbort.abort(); } catch (_) {} longPollAbort = null; }
     if (shortPollAbort) { try { shortPollAbort.abort(); } catch (_) {} shortPollAbort = null; }
     longPollCursorKnown = false;
+    sseLastId = 0;
+    sseCursorKnown = false;
     if (eventSource) { eventSource.close(); eventSource = null; }
     if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null; }
     if (sseModeSwitchTimer) { clearTimeout(sseModeSwitchTimer); sseModeSwitchTimer = null; }
@@ -1399,11 +1410,26 @@ function stopAllReceivers() {
     if (aiTypingTimer) { clearInterval(aiTypingTimer); aiTypingTimer = null; }
 }
 
-async function startSSE() {
+async function startSSE(seedLastId) {
     if (!token) return;
     if (!currentContact || currentContact.contact_type === 'ai') return; // AI 用专用流
+    const contact = currentContact;
     const gen = ++sseGeneration;
     if (eventSource) { eventSource.close(); eventSource = null; }
+
+    // R-15：SSE 游标优先用服务端历史最大 id（0 是合法值：该联系人当前没有消息）；
+    // 手动切模式时回退到已渲染消息的最大真实 id；都拿不到则保持「未知」，
+    // 由服务端先推 { init, cursor } 基准，绝不从 lastId=0 重放最旧消息。
+    if (typeof seedLastId === 'number' && Number.isFinite(seedLastId) && seedLastId >= 0) {
+        sseLastId = seedLastId;
+        sseCursorKnown = true;
+    } else if (!sseCursorKnown) {
+        const renderedMax = getMaxRenderedMessageId();
+        if (renderedMax > 0) {
+            sseLastId = renderedMax;
+            sseCursorKnown = true;
+        }
+    }
 
     // 安全修复（P1-10）：长期会话 token 不再拼进 URL（会进访问日志 / Referer / 浏览器历史）。
     // 先换一张 60 秒单用途票，票用完即废，即使泄漏也只影响一个连接。
@@ -1421,14 +1447,37 @@ async function startSSE() {
     }
     // 换票是异步的（P1-1）：期间可能切了联系人、切了接收模式或登出，代次不一致就作废
     if (gen !== sseGeneration || receiveMode !== 'sse' || !streamTicket) return;
+    if (currentContact !== contact) return;
 
-    eventSource = new EventSource(`/api/messages/stream?st=${encodeURIComponent(streamTicket)}`);
+    // R-15：带当前联系人与游标；游标已知才传 lastId（重连时沿用上次连接推进的 sseLastId）
+    let streamUrl = `/api/messages/stream?st=${encodeURIComponent(streamTicket)}`
+        + `&contact_type=${encodeURIComponent(contact.contact_type)}`
+        + `&contact_id=${encodeURIComponent(contact.contact_id)}`;
+    if (sseCursorKnown) streamUrl += `&lastId=${sseLastId}`;
+    eventSource = new EventSource(streamUrl);
     eventSource.onopen = () => { if (gen === sseGeneration) sseRetryCount = 0; };
     eventSource.onmessage = (e) => {
         if (gen !== sseGeneration) return;
-        const msg = JSON.parse(e.data);
-        // 只显示当前联系人的消息（P0-2：原条件含 `|| username !== 自己` 会把其它联系人的消息也放进来）
+        let msg;
+        try { msg = JSON.parse(e.data); } catch (_) { return; }
+        if (!msg) return;
+        // R-15：游标未知时服务端先推 { init, cursor } 基准，只记录游标，不渲染
+        if (msg.init) {
+            const c = Number(msg.cursor);
+            if (Number.isFinite(c) && c >= 0) {
+                sseLastId = c;
+                sseCursorKnown = true;
+            }
+            return;
+        }
+        // 只显示当前联系人的消息（P0-2：原条件含 `|| username !== 自己` 会把其它联系人的消息也放进来）；
+        // 游标也只随当前联系人的消息推进，避免其它联系人的较大 id 让当前会话跳消息。
         if (currentContact && msg.contact_id === currentContact.contact_id) {
+            const n = Number(msg.id);
+            if (Number.isInteger(n) && n > sseLastId) {
+                sseLastId = n;
+                sseCursorKnown = true;
+            }
             renderMessage(msg);
         }
     };
@@ -1484,7 +1533,7 @@ function getMaxMessageIdFromList(messages) {
 }
 
 function startReceiverForMode(mode, seedLastId) {
-    if (mode === 'sse') startSSE();
+    if (mode === 'sse') startSSE(seedLastId);
     else if (mode === 'short') startShortPolling(seedLastId);
     else if (mode === 'long') startLongPolling(seedLastId);
 }
@@ -1515,6 +1564,10 @@ function startShortPolling(seedLastId) {
     // new Date() 初始化 —— 浏览器时钟比服务端快时，服务端之后写入的消息会被 createdAt 条件永久过滤。
     const hasSeed = typeof seedLastId === 'number' && Number.isFinite(seedLastId) && seedLastId >= 0;
     let lastId = hasSeed ? seedLastId : getMaxRenderedMessageId();
+    // R-16：只有拿到真实种子（含显式 0 = 该联系人当前为空）或页面已有真实消息 id 时，
+    // 游标才算已知；否则（历史未返回 / 加载失败且无缓存）先取服务端 init 基准再轮询，
+    // 不能把 0 当成已知游标传 since_id=0（那会拉到该联系人最旧的 100 条）。
+    let cursorKnown = hasSeed || lastId > 0;
     pollInterval = setInterval(async () => {
         if (gen !== shortPollGeneration) return;
         if (document.hidden) return; // 页面不可见时不发请求
@@ -1525,6 +1578,19 @@ function startShortPolling(seedLastId) {
         const ac = (typeof AbortController === 'function') ? new AbortController() : null;
         shortPollAbort = ac;
         try {
+            // R-16：游标未知时先取该联系人当前最大消息 id 作为基准（init 语义与长轮询一致）
+            if (!cursorKnown) {
+                const initUrl = `/api/messages?contact_type=${encodeURIComponent(contact.contact_type)}`
+                    + `&contact_id=${encodeURIComponent(contact.contact_id)}&init=1`;
+                const initRes = await fetchWithAuth(initUrl, ac ? { signal: ac.signal } : {});
+                if (gen !== shortPollGeneration || currentContact !== contact) return;
+                const initData = await initRes.json();
+                if (gen !== shortPollGeneration || currentContact !== contact) return;
+                if (!initData || !initData.init) return; // 响应异常：下一轮重试
+                const cursor = Number(initData.cursor);
+                lastId = Number.isFinite(cursor) && cursor >= 0 ? cursor : 0;
+                cursorKnown = true;
+            }
             // 修复（P2-1）：必须带认证，否则中间件直接 401（切到短轮询就收不到消息）
             // F-02 / R-14：带当前联系人 + 纯 ID 游标（since_id）；不再传浏览器时间 since。
             const url = `/api/messages?contact_type=${encodeURIComponent(contact.contact_type)}`
@@ -2436,6 +2502,8 @@ function loadLoginPage() {
                 <!-- 版本号 + 更新日志（版本号取 window.APP_VERSION，与 package.json / CHANGELOG.md 一致） -->
                 <div class="auth-version">
                     <span id="authVersionLabel">v${window.APP_VERSION}</span>
+                    <span aria-hidden="true"> · </span>
+                    <button type="button" id="authChangelogBtn" class="auth-version-link">更新日志</button>
                 </div>
             </div>
         </div>
@@ -2893,6 +2961,19 @@ function draftKey(contactId) {
     return contactId ? `draft_${contactId}` : '';
 }
 
+// 1.2.1 修复「单行输入也有滚动条」：scrollHeight 不含上下边框，而全局 box-sizing 是 border-box，
+// 直接 height = scrollHeight 会让可视区比内容矮出边框那 2px，于是单行也溢出出滚动条。
+// 这里补回边框高度，且只在内容超过 120px 上限时才允许出现滚动条（其余时候 hidden）。
+function resizeMsgInput() {
+    if (!msgInput) return;
+    const cs = getComputedStyle(msgInput);
+    const borders = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    msgInput.style.height = 'auto';
+    const h = msgInput.scrollHeight + borders;
+    msgInput.style.overflowY = h > 120 ? 'auto' : 'hidden';
+    msgInput.style.height = Math.max(Math.min(h, 120), 38) + 'px';
+}
+
 function saveDraft() {
     if (!currentContact || !msgInput) return;
     const key = draftKey(currentContact.contact_id);
@@ -2911,9 +2992,8 @@ function restoreDraft() {
     let v = '';
     try { v = localStorage.getItem(key) || ''; } catch (e) { v = ''; }
     msgInput.value = v;
-    // 触发自动增高
-    msgInput.style.height = 'auto';
-    msgInput.style.height = Math.max(Math.min(msgInput.scrollHeight, 120), 38) + 'px';
+    // 触发自动增高（1.2.1：统一走 resizeMsgInput，补边框高度并按需显示滚动条）
+    resizeMsgInput();
 }
 
 function clearDraft() {
@@ -2924,11 +3004,19 @@ function clearDraft() {
 }
 
 // ======================== 认证工具 ========================
+// 1.2.0：公共会话模块 static/js/session-client.js 供聊天页与 /account、/role 共用；
+// 这里保留原有全局函数名与行为，内部优先转调公共模块（模块未加载时回退旧实现）。
 function getAuthToken() {
+  if (window.SessionClient && typeof window.SessionClient.getToken === 'function') {
+    return window.SessionClient.getToken();
+  }
   return sessionStorage.getItem('token');
 }
 
 async function fetchWithAuth(url, options = {}) {
+  if (window.SessionClient && typeof window.SessionClient.fetchWithAuth === 'function') {
+    return window.SessionClient.fetchWithAuth(url, options);
+  }
   const token = getAuthToken();
   if (!token) {
     await showAlert('登录已过期，请重新登录');
@@ -2995,11 +3083,8 @@ function initApp() {
         msgInput.selectionStart = msgInput.selectionEnd = start + 1;
         msgInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    const growInput = () => {
-        msgInput.style.height = 'auto';
-        const h = Math.min(msgInput.scrollHeight, 120);
-        msgInput.style.height = Math.max(h, 38) + 'px';
-    };
+    // 输入框自动增高（1.2.1：统一走 resizeMsgInput，补边框高度并按需显示滚动条）
+    const growInput = resizeMsgInput;
     msgInput.addEventListener('input', () => {
         growInput();
         saveDraft();   // 草稿自动保存（第 27 项）
@@ -3018,14 +3103,9 @@ function initApp() {
     logoutBtn.addEventListener('click', logout);
     // 安全绑定
     if (profileBtn) {
+        // 1.2.0：个人资料迁到独立页面 /account；聊天页不再保留资料弹窗
         profileBtn.addEventListener('click', () => {
-            // 打开前刷新顶部头像预览（含本地首字母头像兜底）
-            const preview = document.getElementById('profile-avatar-preview');
-            if (preview && currentUser) {
-                const fallback = localAvatarDataUri(currentUser.username, { bg: '#555555', size: 128 });
-                setModalAvatar(preview, currentUser.avatar || fallback, 'fa-user');
-            }
-            showModal(profileModal);
+            window.location.href = '/account#accountProfile';
         });
     }
     if (closeProfileBtn) {
@@ -3036,7 +3116,7 @@ function initApp() {
             if (e.target === profileModal) hideModal(profileModal);
         });
     }
-    // 头像路径输入时实时预览
+    // 头像路径输入时实时预览（旧弹窗已迁移，保留空值保护）
     const profileAvatarInput = document.getElementById('profile-avatar-path');
     if (profileAvatarInput) {
         profileAvatarInput.addEventListener('input', () => {
@@ -3053,22 +3133,7 @@ function initApp() {
     }
     if (settingsBtn) {
         settingsBtn.addEventListener('click', () => {
-            // 同步主题/模式按钮高亮
-            const currentTheme = localStorage.getItem('theme') || 'light';
-            document.querySelectorAll('.theme-options .settings-option-btn').forEach(btn => {
-                btn.classList.toggle('active', btn.dataset.theme === currentTheme);
-            });
-            const effMode = currentContact?.contact_type === 'ai' ? 'sse' : receiveMode;
-            document.querySelectorAll('.mode-options .settings-option-btn').forEach(btn => {
-                btn.classList.toggle('active', btn.dataset.mode === effMode);
-            });
-            if (currentModeDisplay) {
-                currentModeDisplay.textContent = currentContact?.contact_type === 'ai' ? 'sse (AI)' : receiveMode;
-            }
-            // 加载模型接口表单并打开
-            loadProviderSettingsForm();
-            loadUserPrefsForm();
-            loadAccountSettings();
+            // 1.2.0：settings-modal 已收敛为「打开账户设置 / 外观与玩法中心」跳转入口
             showModal(settingsModal);
         });
     }

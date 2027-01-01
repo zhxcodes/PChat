@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>账户与偏好 · Personal Chat</title>
+    <link rel="icon" href="/favicon.svg" id="app-favicon">
+    <script>
+        (function () {
+            var t = 'light';
+            try { t = localStorage.getItem('theme') || 'light'; } catch (e) {}
+            if (t !== 'system') document.documentElement.setAttribute('data-theme', t);
+            try {
+                document.documentElement.setAttribute('data-accent', localStorage.getItem('enh_accent') || 'graphite');
+                document.documentElement.setAttribute('data-fontsize', localStorage.getItem('enh_fontsize') || 'normal');
+                document.documentElement.setAttribute('data-density', localStorage.getItem('enh_density') || 'normal');
+            } catch (e) {}
+        })();
+    </script>
+    <link rel="stylesheet" href="/vendor/font-awesome/css/all.min.css">
+    <link rel="stylesheet" href="/css/theme.css">
+    <link rel="stylesheet" href="/css/base.css">
+    <link rel="stylesheet" href="/css/components.css">
+    <link rel="stylesheet" href="/css/studio.css">
+    <link rel="stylesheet" href="/css/pages.css">
+    <link rel="stylesheet" href="/css/account.css">
+    <script src="/js/vitals.js" defer></script>
+</head>
+<body class="studio-body pages-body account-body">
+
+    <a class="studio-skip" href="#accountMain">跳到主要内容</a>
+
+    <header class="studio-topbar pages-topbar">
+        <a class="studio-back" href="/" aria-label="返回聊天">
+            <i class="fas fa-chevron-left" aria-hidden="true"></i><span>返回聊天</span>
+        </a>
+        <div class="studio-brand"><i class="fas fa-user-gear" aria-hidden="true"></i> 账户与偏好</div>
+        <div class="pages-top-tools">
+            <div class="pages-theme-seg" id="accThemeSeg" role="group" aria-label="主题外观">
+                <button type="button" data-theme="light" aria-label="明亮主题" aria-pressed="false"><i class="fas fa-sun" aria-hidden="true"></i><span>明亮</span></button>
+                <button type="button" data-theme="dark" aria-label="黑暗主题" aria-pressed="false"><i class="fas fa-moon" aria-hidden="true"></i><span>黑暗</span></button>
+                <button type="button" data-theme="system" aria-label="跟随系统" aria-pressed="false"><i class="fas fa-adjust" aria-hidden="true"></i><span>系统</span></button>
+            </div>
+            <a class="studio-btn pages-studio-link" href="/studio">
+                <i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i><span>外观与玩法</span>
+            </a>
+            <span class="studio-version" data-app-version>v1.0.0</span>
+        </div>
+    </header>
+
+    <div class="studio-wrap pages-account-wrap">
+        <nav class="studio-nav pages-nav" id="accountNav" aria-label="账户设置导航">
+            <a href="#accountProfile" class="active"><i class="fas fa-id-card" aria-hidden="true"></i> 个人资料</a>
+            <a href="#accountModel"><i class="fas fa-microchip" aria-hidden="true"></i> 模型与接口</a>
+            <a href="#accountApiKey"><i class="fas fa-key" aria-hidden="true"></i> 我的 API Key</a>
+            <a href="#accountReceive"><i class="fas fa-exchange-alt" aria-hidden="true"></i> 消息接收模式</a>
+            <a href="#accountPrefs"><i class="fas fa-user-gear" aria-hidden="true"></i> 偏好与安全词</a>
+            <a href="#accountLogs"><i class="fas fa-clipboard-list" aria-hidden="true"></i> 登录日志与关于</a>
+        </nav>
+
+        <main class="studio-main pages-main" id="accountMain">
+
+            <!-- 1. 个人资料 -->
+            <section class="studio-card pages-card" id="accountProfile">
+                <div class="studio-card-head">
+                    <h2><i class="fas fa-id-card" aria-hidden="true"></i> 个人资料</h2>
+                    <span class="studio-hint">修改后立即生效；任何修改都需要验证当前密码</span>
+                </div>
+                <div class="account-profile-head">
+                    <div class="account-avatar" id="accAvatarPreview" aria-hidden="true"><i class="fas fa-user"></i></div>
+                    <div class="pages-status" id="profileStatus" role="status">加载中…</div>
+                </div>
+                <div class="pages-form">
+                    <div class="form-group">
+                        <label for="acc-username">用户名</label>
+                        <input type="text" id="acc-username" class="studio-input" autocomplete="username" placeholder="输入新用户名">
+                    </div>
+                    <div class="form-group">
+                        <label for="acc-avatar">头像路径（如 images/a.png，留空使用默认头像）</label>
+                        <input type="text" id="acc-avatar" class="studio-input" placeholder="images/a.png">
+                        <span class="studio-hint">把图片放进项目的 static/images/ 目录即可通过该路径引用；支持正方形或长方形图片，建议 256×256 或 512×384</span>
+                    </div>
+                    <div class="form-group">
+                        <label for="acc-current-password">当前密码（用于验证）</label>
+                        <input type="password" id="acc-current-password" class="studio-input" autocomplete="current-password" placeholder="输入当前密码">
+                    </div>
+                    <div class="form-group">
+                        <label for="acc-new-password">新密码（可选，8～128 位）</label>
+                        <input type="password" id="acc-new-password" class="studio-input" autocomplete="new-password" placeholder="不修改请留空">
+                    </div>
+                    <button type="button" id="save-account-profile" class="studio-btn primary"><i class="fas fa-save" aria-hidden="true"></i> 保存资料</button>
+                </div>
+            </section>
+
+            <!-- 2. API 地址与模型（可保存多组） -->
+            <section class="studio-card pages-card" id="accountModel">
+                <div class="studio-card-head">
+                    <h2><i class="fas fa-microchip" aria-hidden="true"></i> API 地址与模型</h2>
+                    <span class="studio-hint">可保存多个 API 地址；先保存地址，再到「我的 API Key」把 Key 绑定到对应地址</span>
+                </div>
+                <div id="accModelList" class="ai-config-list" aria-live="polite">
+                    <div class="ai-config-empty">正在读取已保存的 API 地址…</div>
+                </div>
+                <div class="pages-form ai-config-form">
+                    <div class="ai-config-form-title"><i class="fas fa-plus" aria-hidden="true"></i> 新增 API 地址</div>
+                    <div class="form-group">
+                        <label for="acc-config-name">名称（可选，默认取域名）</label>
+                        <input type="text" id="acc-config-name" class="studio-input" maxlength="60" placeholder="例如：DeepSeek 官方 / Cloudflare Gateway">
+                    </div>
+                    <div class="form-group">
+                        <label for="acc-api-base">API 地址（必填）</label>
+                        <input type="url" id="acc-api-base" class="studio-input" maxlength="500" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false">
+                        <span class="studio-hint">只支持 http:// 或 https:// 地址，末尾不要带查询参数</span>
+                    </div>
+                    <div class="form-group">
+                        <label for="acc-model">默认模型</label>
+                        <input type="text" id="acc-model" class="studio-input" maxlength="100" placeholder="deepseek-flash">
+                        <span class="studio-hint">支持 deepseek-flash（快速）、deepseek-reasoner（思考）或任意兼容接口的模型名</span>
+                    </div>
+                    <div class="pages-form-foot">
+                        <button type="button" id="save-account-model" class="studio-btn primary"><i class="fas fa-save" aria-hidden="true"></i> 保存地址</button>
+                        <span class="pages-status" id="modelStatus" role="status"></span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 3. 我的 API Key（绑定到某个已保存地址） -->
+            <section class="studio-card pages-card" id="accountApiKey">
+                <div class="studio-card-head">
+                    <h2><i class="fas fa-key" aria-hidden="true"></i> 我的 API Key</h2>
+                    <span class="studio-hint">Key 绑定到所选 API 地址；AES-GCM 加密保存，保存后不回显</span>
+                </div>
+                <div class="pages-form">
+                    <div class="form-group">
+                        <label for="acc-key-config">绑定到 API 地址</label>
+                        <select id="acc-key-config" class="studio-select" disabled>
+                            <option value="">请先在上方保存 API 地址</option>
+                        </select>
+                        <span class="studio-hint" id="accKeyTargetHint">需要先在上方「API 地址与模型」里保存一个地址。</span>
+                    </div>
+                    <div class="form-group">
+                        <label for="acc-api-key">该地址的 API Key</label>
+                        <input type="password" id="acc-api-key" class="studio-input" placeholder="sk-..." autocomplete="off" spellcheck="false">
+                    </div>
+                    <div class="pages-status" id="accApiKeyStatus" role="status">正在读取配置状态…</div>
+                    <div id="accLegacyKeyBox" class="ai-config-legacy" hidden>
+                        <span><i class="fas fa-triangle-exclamation" aria-hidden="true"></i> 检测到旧版 API Key（未绑定任何地址），可在上方选择一个地址后把它绑定过去。</span>
+                        <button type="button" id="accAdoptLegacyKey" class="studio-btn">绑定旧 Key 到所选地址</button>
+                    </div>
+                    <div class="pages-form-foot">
+                        <button type="button" id="save-account-api-key" class="studio-btn primary"><i class="fas fa-save" aria-hidden="true"></i> 保存 Key</button>
+                        <button type="button" id="delete-account-api-key" class="studio-btn danger"><i class="fas fa-trash-can" aria-hidden="true"></i> 删除该地址的 Key</button>
+                        <button type="button" id="delete-legacy-api-key" class="studio-btn danger" hidden>删除旧版 Key</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 4. 消息接收模式 -->
+            <section class="studio-card pages-card" id="accountReceive">
+                <div class="studio-card-head">
+                    <h2><i class="fas fa-exchange-alt" aria-hidden="true"></i> 消息接收模式</h2>
+                    <span class="studio-hint">AI 对话始终使用专用 SSE 流；此处设置仅影响普通联系人的实时接收方式</span>
+                </div>
+                <div class="pages-form">
+                    <div class="studio-seg" id="accReceiveSeg" role="group" aria-label="消息接收模式">
+                        <button type="button" data-mode="sse">SSE 实时推送</button>
+                        <button type="button" data-mode="short">短轮询</button>
+                        <button type="button" data-mode="long">长轮询</button>
+                    </div>
+                    <p class="studio-hint">切换后会在下次进入聊天页或刷新页面时生效；当前模式：<b id="accReceiveLabel">SSE</b></p>
+                    <div class="pages-status" id="accReceiveStatus" role="status"></div>
+                </div>
+            </section>
+
+            <!-- 5. 偏好与安全词 -->
+            <section class="studio-card pages-card" id="accountPrefs">
+                <div class="studio-card-head">
+                    <h2><i class="fas fa-user-gear" aria-hidden="true"></i> 偏好与安全词</h2>
+                    <span class="studio-hint">分别保存；注入系统提示词时生效</span>
+                </div>
+                <div class="pages-form">
+                    <div class="form-group">
+                        <label for="acc-preference">关于我自己（限 1000 字）</label>
+                        <textarea id="acc-preference" class="studio-input pages-textarea" rows="5" maxlength="1000" placeholder="例如：我是大学老师，性格有点内向，喜欢猫和下雨天，不喜欢太吵闹的场合"></textarea>
+                        <div class="pages-form-foot">
+                            <span class="studio-hint"><span id="accPrefCount">0</span> / 1000</span>
+                            <button type="button" id="save-account-preference" class="studio-btn primary"><i class="fas fa-save" aria-hidden="true"></i> 保存偏好</button>
+                            <span class="pages-status" id="prefStatus" role="status"></span>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="acc-safeword">安全词（限 200 字）</label>
+                        <input type="text" id="acc-safeword" class="studio-input" maxlength="200" placeholder="例如：暂停">
+                        <span class="studio-hint">消息中出现该词时，立即中止角色扮演并改用冷静中性的语气回应</span>
+                        <div class="pages-form-foot">
+                            <button type="button" id="save-account-safeword" class="studio-btn primary"><i class="fas fa-save" aria-hidden="true"></i> 保存安全词</button>
+                            <span class="pages-status" id="safewordStatus" role="status"></span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 6. 登录日志与关于 -->
+            <section class="studio-card pages-card" id="accountLogs">
+                <div class="studio-card-head">
+                    <h2><i class="fas fa-clipboard-list" aria-hidden="true"></i> 登录日志与关于</h2>
+                    <span class="studio-hint">最近 20 次登录记录（时间 / 结果 / 来源 IP）</span>
+                </div>
+                <div class="pages-form">
+                    <div class="pages-form-foot">
+                        <button type="button" id="accLoadLogs" class="studio-btn"><i class="fas fa-history" aria-hidden="true"></i> 刷新登录日志</button>
+                        <span class="pages-status" id="logsStatus" role="status"></span>
+                    </div>
+                    <div id="accLogsList" class="login-logs-list pages-logs" aria-live="polite">
+                        <div class="login-log-empty">加载中…</div>
+                    </div>
+                </div>
+                <div class="pages-about-row">
+                    <span>当前版本 <b data-app-version>v1.0.0</b></span>
+                    <button type="button" class="studio-btn" id="accChangelogBtn">
+                        <i class="fas fa-book" aria-hidden="true"></i> 查看更新日志
+                    </button>
+                    <a class="studio-btn" href="https://bypc.us.ci/docs/" target="_blank" rel="noopener">
+                        <i class="fas fa-book-open" aria-hidden="true"></i> 使用手册
+                    </a>
+                    <a class="studio-btn" href="/studio">
+                        <i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i> 外观与玩法中心
+                    </a>
+                </div>
+            </section>
+
+            <div class="studio-foot">
+                Personal Chat · 账户与偏好 · <span data-app-version>v1.0.0</span>
+            </div>
+        </main>
+    </div>
+
+    <script src="/js/version.js"></script>
+    <script src="/js/session-client.js"></script>
+    <script src="/js/ai-configs.js"></script>
+    <script src="/js/modal.js"></script>
+    <script src="/js/marked.min.js"></script>
+    <script src="/js/purify.min.js"></script>
+    <script src="/js/changelog.js"></script>
+    <script src="/js/account.js"></script>
+</body>
+</html>

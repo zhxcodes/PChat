@@ -3,21 +3,18 @@
 --    改结构请新增 migrations/*.sql，不要改本文件后就以为上线生效了。
 -- PersonalChat 数据库结构（D1 / SQLite）—— 多用户安全架构 Phase 1
 -- ============================================================
--- 这个东西是什么：**当前完整结构的参照文件**，也是基线迁移的来源。
---   正式升级/建库请走迁移账本（d1_migrations），不要直接执行本文件：
---     - 普通使用者：Pages 生产构建自动执行（postbuild），无需操作；
---     - 开发者：npm run db:migrate / npm run db:migrate:local
---   参见 migrations/README.md。
--- 幂等性：建表、建索引全部 IF NOT EXISTS，可在全新库上重复执行。
--- 与基线迁移的关系：migrations/20261120000000_baseline.sql 由本文件正文生成
---   （npm run db:baseline:sync）。改了本文件就要重新 sync，否则 npm run db:baseline:check 会失败。
+-- 本文件是**当前完整结构的阅读参照**，由基线与后续增量迁移共同对应。
+--   正式升级/建库必须走迁移账本（d1_migrations），不要直接执行本文件：
+--     - 普通使用者：GitHub Actions 在部署前按配置执行迁移；
+--     - 开发者：npx wrangler d1 migrations apply DB --remote --force
+--       （本地库使用 --local）。
+--   参见 migrations/README.md 与 docs-src/database.md。
+-- 幂等性：建表、建索引使用 IF NOT EXISTS；这不代表应绕过迁移账本手工执行。
+-- 与基线迁移的关系：migrations/20261120000000_baseline.sql 已发布并冻结。
+--   后续结构变更通过新的时间戳迁移追加，并同步更新本文件；不得回改基线，
+--   也不存在 db:baseline:sync / db:baseline:check / db:migrate 等 npm 脚本。
 -- 历史增量：migrations/legacy/001_batch1.sql、002_security_and_audit.sql 是
---   0.10 之前的手工迁移，仅 0.10 之前的老库需要手工执行，不参与自动迁移。
---   （存量库若跳过迁移直接跑本文件，只会在文件最后一条「依赖 role/status 的索引」处
---     报 no such column: role；前面的语句全是 IF NOT EXISTS，不会破坏已有数据。）
--- 手工执行（仅排障用，不写账本）：
---   npm run db:init（远程）/ npm run db:init:local（本地）—— 执行后建议再跑一次
---   npm run db:migrate，让账本补齐（基线对已有库是空操作）。
+--   0.10 之前的手工迁移，仅用于特定老库升级，不参与自动迁移。
 --
 -- 相对旧版 schema.sql 的变化：
 --   1) users 增加 role（'user' / 'admin'，默认 'user'）
@@ -25,8 +22,8 @@
 --   2) 新增 app_settings / user_secrets / user_usage /
 --      invite_codes / login_logs / admin_logs 六张表；
 --   3) 彻底删除默认管理员账号（admin / admin123）及其默认 AI 联系人的初始化语句。
---      本文件不再写入任何账号数据：首次部署后必须通过注册 / 邀请码流程
---      （Phase 2）或手工写入 PBKDF2 哈希创建管理员。
+--      本文件不写入任何账号数据：管理员由 ADMIN_USERNAME / ADMIN_PASSWORD
+--      首次登录时创建；普通用户按注册开关与邀请码策略创建。
 -- ============================================================
 
 -- 用户表（多用户：角色 + 状态）
@@ -69,6 +66,20 @@ CREATE TABLE IF NOT EXISTS user_secrets (
     PRIMARY KEY (user_id, name),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+-- 用户多组 AI API 配置（1.2.0）：API 地址 + 模型 + 绑定该地址的加密 Key
+CREATE TABLE IF NOT EXISTS user_ai_configs (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    api_base TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT 'deepseek-flash',
+    key_ciphertext TEXT,                    -- AES-GCM 密文（含 IV），未保存 Key 时为 NULL
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_ai_configs_user ON user_ai_configs(user_id);
 
 -- 用户用量表（按天累计 token；date 为 Asia/Shanghai 的 YYYY-MM-DD）
 -- 一个用户一天一行，写入用 UPSERT（ON CONFLICT(user_id, date) DO UPDATE）。
@@ -182,9 +193,45 @@ CREATE TABLE IF NOT EXISTS memories (
     emotion TEXT,                  -- 用户情绪标签（第 17 项）
     emotion_score REAL,            -- 情绪强度 0~1
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    importance REAL NOT NULL DEFAULT 0.5,
+    stability REAL NOT NULL DEFAULT 0.4,
+    clarity REAL NOT NULL DEFAULT 1.0,
+    access_count INTEGER NOT NULL DEFAULT 0,
+    reinforcement_count INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    last_decayed_at TEXT,
+    last_accessed_at TEXT,
+    forgotten_at TEXT,
+    gist TEXT,
+    detail_clarity REAL NOT NULL DEFAULT 1.0,
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 CREATE INDEX IF NOT EXISTS idx_memories_user_contact ON memories(user_id, contact_id);
+
+-- 记忆纠错 / 再巩固留档（1.2.0）
+CREATE TABLE IF NOT EXISTS memory_edits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    old_content TEXT NOT NULL,
+    new_content TEXT NOT NULL,
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_memory_edits_memory ON memory_edits(memory_id, id);
+CREATE INDEX IF NOT EXISTS idx_memory_edits_user ON memory_edits(user_id, memory_id);
+
+-- 记忆语义命中 / 用户确认日志（1.2.0；命中节流与最近访问的权威记录）
+CREATE TABLE IF NOT EXISTS memory_access_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    contact_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('recall', 'reinforce')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_memory_access_memory_kind_day ON memory_access_log(memory_id, kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_memory_access_user_contact ON memory_access_log(user_id, contact_id, created_at);
 
 -- 聊天历史表（D1 主存储）
 -- kind: 'normal' 普通消息；'director' 导演词（仅当前会话展示，不落库、不进历史）
